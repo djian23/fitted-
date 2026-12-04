@@ -61,7 +61,7 @@ export default function Sign() {
       <footer className="max-w-3xl w-full mx-auto px-4 sm:px-6 pb-8 pt-2 space-y-2">
         <p className="text-xs text-tx3 leading-relaxed">
           Signature électronique simple au sens du règlement eIDAS et des articles 1366 et 1367 du Code civil.
-          Pour constituer la preuve de votre signature, Fitted enregistre la date et l’heure, votre adresse IP, votre navigateur,
+          Pour constituer la preuve de votre signature, Fitted enregistre la date et l’heure, votre adresse IP (conservée en interne, elle n’apparaît pas sur le document), votre navigateur,
           le nom saisi, votre signature et l’empreinte du document.
         </p>
         <a href="https://fitted.fr" target="_blank" rel="noreferrer" className="font-mono text-[11px] text-tx3 hover:text-tx2">fitted.fr</a>

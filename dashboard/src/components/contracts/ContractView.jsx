@@ -456,7 +456,7 @@ function FittedSign({ c, signer, onClose, onDone }) {
       <button type="button" className="btn-ghost min-h-[44px] sm:min-h-0" onClick={onClose} disabled={busy}>Annuler</button>
       <button type="button" className="btn-blue min-h-[44px] sm:min-h-0" onClick={submit} disabled={!ok || busy}>{busy ? <><Spinner /> Signature…</> : 'Signer'}</button>
     </>}>
-      <p className="text-sm text-tx2">Tu es connecté au CRM : pas de code par email. Ton adresse IP et l’heure sont enregistrées dans le certificat.</p>
+      <p className="text-sm text-tx2">Tu es connecté au CRM : pas de code par email. L’heure est inscrite dans le certificat ; ton adresse IP reste dans le journal interne du CRM.</p>
       <label className="block space-y-1.5">
         <span className="label">Nom et prénom</span>
         <input className="input" value={nom} onChange={e => setNom(e.target.value)} />

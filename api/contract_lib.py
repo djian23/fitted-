@@ -438,17 +438,17 @@ def document_html(contract_id) -> str:
                 ("Nom saisi", s["nom_saisi"] or "—"), ("Vérification", method),
                 ("Consentement", s["consent_text"] or "—"),
                 ("Signé le", fmt_dt(s["signed_at"], True) + (f" · {s['signed_at'].astimezone(timezone.utc).isoformat()}" if s["signed_at"] else "") or "—"),
-                ("Adresse IP", s["ip"] or "—"), ("Navigateur", s["user_agent"] or "—")]
+                ("Navigateur", s["user_agent"] or "—")]   # l'adresse IP reste dans le journal interne, pas dans le document
         if s["status"] == "declined":
             rows.append(("Motif du refus", s["decline_reason"] or "—"))
         signer_blocks.append('<div class="signer"><table>' + "".join(
-            f"<tr><th>{e(k)}</th><td>{e(v) if k not in ('Adresse IP', 'Navigateur') else '<span class=mono>' + e(v) + '</span>'}</td></tr>"
+            f"<tr><th>{e(k)}</th><td>{e(v) if k != 'Navigateur' else '<span class=mono>' + e(v) + '</span>'}</td></tr>"
             for k, v in rows) + "</table></div>")
     log_rows = "".join(
         f"<tr><td class='mono'>{e(fmt_dt(ev['created_at'], True))}</td><td>{e(EVENT_FR.get(ev['type'], ev['type']))}"
         f"{' · ' + e(ev['detail']) if ev['detail'] else ''}</td>"
-        f"<td>{e((ROLE_FR.get(ev['signer_role'], '') + ' · ' + ev['signer_nom']) if ev['signer_nom'] else '—')}</td>"
-        f"<td class='mono'>{e(ev['ip'] or '—')}</td></tr>" for ev in events)
+        f"<td>{e((ROLE_FR.get(ev['signer_role'], '') + ' · ' + ev['signer_nom']) if ev['signer_nom'] else '—')}</td></tr>"
+        for ev in events)
     info = [("Document", c["titre"]), ("Référence", str(c["id"])),
             ("Empreinte SHA-256 du texte", c["sha256"] or "Calculée à l'envoi"),
             ("Statut", STATUS_FR.get(c["status"], c["status"])), ("Envoyé le", fmt_dt(c["sent_at"], True) or "—"),
@@ -477,7 +477,7 @@ def document_html(contract_id) -> str:
 <h3>Signataires</h3>
 {''.join(signer_blocks)}
 <h3>Journal des événements</h3>
-<table class="log"><tr><th>Date</th><th>Événement</th><th>Signataire</th><th>IP</th></tr>{log_rows}</table>
+<table class="log"><tr><th>Date</th><th>Événement</th><th>Signataire</th></tr>{log_rows}</table>
 <p class="legal">Signature électronique simple au sens du règlement (UE) n° 910/2014 (eIDAS) et des articles 1366 et 1367
 du Code civil. Le texte a été figé lors de l'envoi : son empreinte SHA-256 permet de vérifier qu'il n'a pas été modifié
 depuis. Les horodatages proviennent de l'horloge du serveur Fitted. Chaque signataire a été identifié par un lien

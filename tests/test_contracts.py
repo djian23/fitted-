@@ -207,9 +207,12 @@ def test_full_signature_updates_brand_and_document_has_certificate(c, pub):
     assert pub.get(f"/api/sign/{tok}").json()["document"] is True
     html = pub.get(f"/api/sign/{doc_tok}/document").text
     for part in ("Certificat de signature électronique", done["sha256"], "direction@maisontest.example", "contrats@fitted.example",
-                 "testclient", "Navigateur de test", "Code validé", "Terminé : toutes les parties ont signé",
+                 "Navigateur de test", "Code validé", "Terminé : toutes les parties ont signé",
                  "Enregistrer en PDF", "@media print", "Code à usage unique", "eIDAS", "data:image/png;base64,"):
         assert part in html, part
+    # Les adresses IP restent dans le journal interne : jamais dans le document ni le certificat
+    # (« testclient » est aussi le navigateur du client de test : on vérifie les intitulés)
+    assert "Adresse IP" not in html and "<th>IP</th>" not in html and "<td class='mono'>testclient</td>" not in html
     assert c.get(f"/api/contracts/{d['id']}/document").text == html
     assert c.post(f"/api/contracts/{d['id']}/cancel", json={}).status_code == 409
 
@@ -345,3 +348,4 @@ def test_demo_mode(c, pub):
         cur.execute("SELECT status, body FROM contract_mails WHERE kind IN ('otp', 'completed')")
         mails = cur.fetchall()
     assert mails and all(m["status"] == "sent" for m in mails) and all(otp["demo_code"] not in m["body"] for m in mails)
+
