@@ -129,3 +129,6 @@ export const api = {
 
 // Les écrans qui affichent des prospects se rafraîchissent quand une fiche change.
 export const notifyChanged = () => window.dispatchEvent(new Event('fitted:changed'))
+
+// Réutilisés par lib/contracts-api.js
+export { BASE, raw, req }

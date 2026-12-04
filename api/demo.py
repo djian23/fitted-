@@ -52,7 +52,9 @@ def settings() -> dict:
 def _seeded_at() -> float | None:
     try:
         with cursor("public") as cur:
-            cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at'")
+            # Une démo créée avant l'ajout des contrats est recréée (tables manquantes)
+            cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at' "
+                        "AND to_regclass('demo.contract_mails') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
