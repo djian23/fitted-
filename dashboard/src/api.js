@@ -57,8 +57,9 @@ const base = (kind) => (kind === 'brand' ? '/api/brands' : '/api/creators')
 
 export const api = {
   // Tableau de bord
-  stats:       (days = 30) => req(`/api/stats?days=${days}`),
-  sourceStats: (days = 30) => req(`/api/stats/sources?days=${days}`),
+  // days = nombre de jours glissants, ou { period: 'day'|'week'|'month'|'year', offset } pour une période calendaire
+  stats:       (days = 30) => req(`/api/stats?${typeof days === 'object' ? qs(days) : `days=${days}`}`),
+  sourceStats: (days = 30) => req(`/api/stats/sources?${typeof days === 'object' ? qs(days) : `days=${days}`}`),
   pipeline:    (kind) => req(`/api/pipeline/${kind === 'brand' ? 'brands' : 'creators'}`),
 
   // Prospects & clients

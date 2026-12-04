@@ -9,8 +9,52 @@ import { C, TOOL_ORDER, toolColor } from '../components/charts/ChartKit'
 import { Alert, Kpi, Page, PageHeader, Section, Seg, fmtInt, fmtPct, timeAgo, useOnChanged } from '../components/ui'
 import { SOURCES, domainLabel } from '../lib/domains'
 
-const PERIODS = [[7, '7 jours'], [30, '30 jours'], [90, '90 jours']]
-const ACTIVITY_DAYS = 14 // l'API renvoie toujours les 14 derniers jours d'activité
+// Périodes calendaires (heure de Paris) : la flèche « ‹ » remonte d'une période, « › » revient vers aujourd'hui.
+const PERIODS = [['day', 'Jour'], ['week', 'Semaine'], ['month', 'Mois'], ['year', 'Année']]
+const UNIT = { day: 'heure', week: 'jour', month: 'jour', year: 'mois' }
+const PREV = { day: 'la veille', week: 'la semaine d’avant', month: 'le mois d’avant', year: 'l’année d’avant' }
+const CURRENT = { day: 'Aujourd’hui', week: 'Cette semaine', month: 'Ce mois-ci', year: 'Cette année' }
+
+function periodStart(kind, offset) {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  if (kind === 'day') d.setDate(d.getDate() - offset)
+  if (kind === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * offset)
+  if (kind === 'month') { d.setDate(1); d.setMonth(d.getMonth() - offset) }
+  if (kind === 'year') { d.setMonth(0, 1); d.setFullYear(d.getFullYear() - offset) }
+  return d
+}
+
+/** « Cette semaine », « Hier », « Du 23 nov. au 29 nov. », « octobre 2026 »… */
+function periodLabel(kind, offset) {
+  if (offset === 0) return CURRENT[kind]
+  if (kind === 'day' && offset === 1) return 'Hier'
+  const start = periodStart(kind, offset)
+  const short = (d) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
+  if (kind === 'day') return start.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  if (kind === 'week') {
+    const end = new Date(start); end.setDate(end.getDate() + 6)
+    return `Du ${short(start)} au ${short(end)}${end.getFullYear() !== new Date().getFullYear() ? ` ${end.getFullYear()}` : ''}`
+  }
+  if (kind === 'month') return start.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+  return String(start.getFullYear())
+}
+
+function PeriodPicker({ value, onChange }) {
+  const { kind, offset } = value
+  const btn = 'h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-full border border-white/10 text-tx2 hover:text-white hover:border-white/30 disabled:opacity-30 disabled:hover:text-tx2'
+  const chevron = (d) => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Seg value={kind} onChange={(k) => onChange({ kind: k, offset: 0 })} options={PERIODS} label="Découpage des statistiques" />
+      <div className="flex items-center gap-1.5">
+        <button type="button" className={btn} onClick={() => onChange({ kind, offset: offset + 1 })} aria-label="Période précédente">{chevron('M15 6l-6 6 6 6')}</button>
+        <span className="text-sm font-semibold text-white min-w-[132px] text-center first-letter:uppercase" aria-live="polite">{periodLabel(kind, offset)}</span>
+        <button type="button" className={btn} onClick={() => onChange({ kind, offset: offset - 1 })} disabled={offset === 0} aria-label="Période suivante">{chevron('M9 6l6 6-6 6')}</button>
+      </div>
+    </div>
+  )
+}
 
 const pct = (n, base) => (base ? Math.round((n / base) * 1000) / 10 : 0)
 const plural = (n, one, many) => `${fmtInt(n)} ${n > 1 ? many : one}`
@@ -190,26 +234,27 @@ function ReplyBar({ email }) {
   )
 }
 
-function Emails({ stats, days, mailConnected }) {
+function Emails({ stats, period, mailConnected }) {
   const e = stats.email
-  // L'activité couvre toujours 14 jours : sur « 7 jours » on garde les 7 derniers.
-  const activity = stats.activity.slice(-Math.min(days, ACTIVITY_DAYS))
+  const p = stats.previous_email
+  const activity = stats.activity
   const hasActivity = activity.some(d => d.sent || d.replies)
+  const before = (n, text) => (p ? `${text} · ${fmtInt(n)} ${PREV[period.kind]}` : text)
 
   if (!e.sent && !e.replied) {
     return (
       <Empty>
         {mailConnected === false
           ? <>Aucun email envoyé. <Link to="/settings" className="link">Connecte ta boîte mail</Link>, puis inscris des prospects à une séquence.</>
-          : <>Aucun email envoyé sur ces {days} jours. <Link to="/sequences" className="link">Lance une séquence</Link> pour contacter tes prospects.</>}
+          : <>Aucun email envoyé sur cette période. <Link to="/sequences" className="link">Lance une séquence</Link> pour contacter tes prospects.</>}
       </Empty>
     )
   }
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Kpi label="Emails envoyés" value={fmtInt(e.sent)} sub="Relances comprises" />
-        <Kpi label="Prospects contactés" value={fmtInt(e.contacted)} sub="Ont reçu au moins un email" />
+        <Kpi label="Emails envoyés" value={fmtInt(e.sent)} sub={before(p?.sent, 'Relances comprises')} />
+        <Kpi label="Prospects contactés" value={fmtInt(e.contacted)} sub={before(p?.contacted, 'Ont reçu au moins un email')} />
         <Kpi label="Taux de réponse" value={fmtPct(e.reply_rate)} tone="blue"
              sub={`${plural(e.replied, 'a répondu', 'ont répondu')} sur ${plural(e.contacted, 'contacté', 'contactés')}`} />
         <Kpi label="Rejets" value={fmtInt(e.bounced)} tone={e.bounced ? 'amber' : undefined}
@@ -220,12 +265,12 @@ function Emails({ stats, days, mailConnected }) {
 
       <div>
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
-          <h3 className="text-[13px] font-bold text-white">Envoyés et réponses par jour</h3>
-          <span className="text-xs text-tx3">{activity.length} derniers jours</span>
+          <h3 className="text-[13px] font-bold text-white">Envoyés et réponses par {UNIT[period.kind]}</h3>
+          <span className="text-xs text-tx3 first-letter:uppercase">{periodLabel(period.kind, period.offset)}</span>
         </div>
         {hasActivity
-          ? <ActivityChart data={activity} />
-          : <Empty>Aucun envoi ni réponse ces {activity.length} derniers jours.</Empty>}
+          ? <ActivityChart data={activity} unit={UNIT[period.kind]} />
+          : <Empty>Aucun envoi ni réponse sur cette période.</Empty>}
       </div>
     </div>
   )
@@ -276,18 +321,6 @@ function Funnels({ stats, pipeline }) {
 }
 
 /* ───────── Recherche de prospects ───────── */
-
-// Regroupe les jours par paquets de 7 en partant d'aujourd'hui (lisible sur 90 jours).
-function byWeek(daily) {
-  const weeks = []
-  for (let end = daily.length; end > 0; end -= 7) {
-    const chunk = daily.slice(Math.max(0, end - 7), end)
-    const week = { date: chunk[0].date, span: `Du ${chunk[0].date} au ${chunk[chunk.length - 1].date}` }
-    chunk.forEach(d => Object.entries(d).forEach(([k, v]) => { if (k !== 'date') week[k] = (week[k] || 0) + v }))
-    weeks.unshift(week)
-  }
-  return weeks
-}
 
 // Les outils inconnus de la palette sont regroupés dans « Autres ».
 function chartData(src) {
@@ -379,10 +412,10 @@ function ToolsTable({ src }) {
   )
 }
 
-function Sources({ src, days }) {
+function Sources({ src, period }) {
   const found = src.daily.reduce((n, d) => n + d.total, 0)
   const { rows, tools } = chartData(src)
-  const weekly = days > 30
+  const unit = UNIT[period.kind]
   const g = src.global
   if (!g.total) {
     return <Empty>Aucun prospect trouvé pour l’instant. <Link to="/search" className="link">Lance une recherche</Link> pour voir ici ce que ramène chaque outil.</Empty>
@@ -390,8 +423,8 @@ function Sources({ src, days }) {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Kpi label={`Trouvés sur ${days} jours`} value={fmtInt(found)} tone="blue"
-             sub={`${(found / days).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} par jour en moyenne`} />
+        <Kpi label="Trouvés sur la période" value={fmtInt(found)} tone="blue"
+             sub={<span className="first-letter:uppercase inline-block">{periodLabel(period.kind, period.offset)}</span>} />
         <Kpi label="Aujourd’hui" value={fmtInt(g.today)} sub="Tous outils confondus" />
         <Kpi label="7 derniers jours" value={fmtInt(g.week)} sub="Tous outils confondus" />
         <Kpi label="30 derniers jours" value={fmtInt(g.month)} sub="Tous outils confondus" />
@@ -399,12 +432,12 @@ function Sources({ src, days }) {
 
       <div>
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
-          <h3 className="text-[13px] font-bold text-white">Prospects trouvés par {weekly ? 'semaine' : 'jour'} et par outil</h3>
-          <span className="text-xs text-tx3">{days} derniers jours{weekly ? ' · regroupés par semaine' : ''}</span>
+          <h3 className="text-[13px] font-bold text-white">Prospects trouvés par {unit} et par outil</h3>
+          <span className="text-xs text-tx3 first-letter:uppercase">{periodLabel(period.kind, period.offset)}</span>
         </div>
         {found
-          ? <SourcesChart data={weekly ? byWeek(rows) : rows} tools={tools} unit={weekly ? 'semaine' : 'jour'} />
-          : <Empty>Aucun prospect trouvé sur ces {days} jours. <Link to="/search" className="link">Lance une recherche</Link>.</Empty>}
+          ? <SourcesChart data={rows} tools={tools} unit={unit} />
+          : <Empty>Aucun prospect trouvé sur cette période. <Link to="/search" className="link">Lance une recherche</Link>.</Empty>}
       </div>
 
       <div>
@@ -449,9 +482,9 @@ function Domains({ rows }) {
   )
 }
 
-function Sequences({ rows, days }) {
+function Sequences({ rows }) {
   if (!rows.length) {
-    return <Empty>Aucune séquence n’a envoyé d’email sur ces {days} jours. <Link to="/sequences" className="link">Ouvre les séquences</Link> pour en lancer une.</Empty>
+    return <Empty>Aucune séquence n’a envoyé d’email sur cette période. <Link to="/sequences" className="link">Ouvre les séquences</Link> pour en lancer une.</Empty>
   }
   const cols = [['Envoyés', s => <Num n={s.sent} />], ['Réponse', s => <Num n={fmtPct(s.reply_rate)} />],
                 ['Positifs', s => <Num n={s.positive} tone="green" />], ['Négatifs', s => <Num n={s.negative} tone="red" />]]
@@ -490,9 +523,10 @@ function Sequences({ rows, days }) {
 /* ───────── Page ───────── */
 
 export default function Dashboard() {
-  const [days, setDays] = useState(30)
-  const stats = useLoad(() => api.stats(days), [days])
-  const sources = useLoad(() => api.sourceStats(days), [days])
+  const [period, setPeriod] = useState({ kind: 'week', offset: 0 })
+  const query = { period: period.kind, offset: period.offset }
+  const stats = useLoad(() => api.stats(query), [period.kind, period.offset])
+  const sources = useLoad(() => api.sourceStats(query), [period.kind, period.offset])
   const settings = useLoad(() => api.settings(), [])
   // Sert seulement à l'étape « RDV » de l'entonnoir marques : sans lui, l'étape n'est pas affichée.
   const pipeline = useLoad(() => api.pipeline('brand').catch(() => null), [])
@@ -501,12 +535,12 @@ export default function Dashboard() {
   useOnChanged(reloadAll)
 
   const mail = settings.data?.mail
-  const period = `${days} derniers jours`
+  const chip = periodLabel(period.kind, period.offset)
 
   return (
     <Page>
       <PageHeader title="Vue d’ensemble"
-                  right={<Seg value={days} onChange={setDays} options={PERIODS} label="Période des statistiques" />}>
+                  right={<PeriodPicker value={period} onChange={setPeriod} />}>
         <p className="text-sm text-tx2 mt-1">Tes envois, tes retours et ce que ramène la recherche de prospects.</p>
       </PageHeader>
 
@@ -528,9 +562,9 @@ export default function Dashboard() {
         ? <Block source={settings} what="l’état des réglages" />
         : settings.data && <Setup settings={settings.data} />}
 
-      <Section title="Retours sur les emails" right={<PeriodChip>{period}</PeriodChip>}>
+      <Section title="Retours sur les emails" right={<PeriodChip>{chip}</PeriodChip>}>
         <Block source={stats} what="les retours sur les emails" skeleton="h-96">
-          {s => <Emails stats={s} days={days} mailConnected={mail?.connected} />}
+          {s => <Emails stats={s} period={period} mailConnected={mail?.connected} />}
         </Block>
       </Section>
 
@@ -538,9 +572,9 @@ export default function Dashboard() {
         ? <div className={`transition-opacity ${stats.loading ? 'opacity-50' : ''}`}><Funnels stats={stats.data} pipeline={pipeline.data} /></div>
         : <Section title="Entonnoirs marques et créateurs"><Block source={stats} what="les entonnoirs" skeleton="h-56" /></Section>}
 
-      <Section title="Recherche de prospects" right={<PeriodChip>{period}</PeriodChip>}>
+      <Section title="Recherche de prospects" right={<PeriodChip>{chip}</PeriodChip>}>
         <Block source={sources} what="la recherche de prospects" skeleton="h-96">
-          {src => <Sources src={src} days={days} />}
+          {src => <Sources src={src} period={period} />}
         </Block>
       </Section>
 
@@ -548,8 +582,8 @@ export default function Dashboard() {
         <Section title="Par domaine" right={<PeriodChip>Depuis le début</PeriodChip>}>
           <Block source={stats} what="les domaines" skeleton="h-56">{s => <Domains rows={s.by_domain} />}</Block>
         </Section>
-        <Section title="Par séquence" right={<PeriodChip>{period}</PeriodChip>}>
-          <Block source={stats} what="les séquences" skeleton="h-56">{s => <Sequences rows={s.by_sequence} days={days} />}</Block>
+        <Section title="Par séquence" right={<PeriodChip>{chip}</PeriodChip>}>
+          <Block source={stats} what="les séquences" skeleton="h-56">{s => <Sequences rows={s.by_sequence} />}</Block>
         </Section>
       </div>
     </Page>

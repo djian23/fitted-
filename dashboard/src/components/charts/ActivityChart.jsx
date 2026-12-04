@@ -6,13 +6,13 @@ const SERIES = [
   { key: 'replies', label: 'Réponses reçues', color: C.blueL },
 ]
 
-/** Envoyés et réponses par jour. data = [{ date, sent, replies }] */
-export default function ActivityChart({ data }) {
+/** Envoyés et réponses par jour (ou par heure, par mois). data = [{ date, sent, replies }] */
+export default function ActivityChart({ data, unit = 'jour' }) {
   const sum = (k) => data.reduce((n, d) => n + (d[k] || 0), 0)
   return (
     <div>
       <ChartLegend items={SERIES.map(s => ({ ...s, value: sum(s.key) }))} className="mb-3" />
-      <div className="h-52 sm:h-60" role="img" aria-label={`Emails envoyés et réponses reçues par jour, sur ${data.length} jours`}>
+      <div className="h-52 sm:h-60" role="img" aria-label={`Emails envoyés et réponses reçues par ${unit}`}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data} margin={{ top: 6, right: 4, bottom: 0, left: -6 }} barGap={2} barCategoryGap="22%">
             <CartesianGrid {...gridProps} />
@@ -25,7 +25,7 @@ export default function ActivityChart({ data }) {
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <HiddenTable caption="Emails envoyés et réponses reçues par jour" columns={SERIES} rows={data} />
+      <HiddenTable caption={`Emails envoyés et réponses reçues par ${unit}`} columns={SERIES} rows={data} />
     </div>
   )
 }

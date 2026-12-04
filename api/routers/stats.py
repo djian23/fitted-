@@ -1,3 +1,5 @@
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Query
 
 from crm import PROBA_SQL
@@ -7,6 +9,28 @@ from routers.messages import TO_HANDLE
 router = APIRouter()
 
 REPLIED = "('positive', 'negative', 'neutral')"
+
+# ── Période calendaire : jour, semaine (lundi-dimanche), mois ou année, à l'heure de Paris ──
+Period = Literal["day", "week", "month", "year"]
+LOCAL = "AT TIME ZONE 'Europe/Paris'"
+BUCKET = {"day": "hour", "week": "day", "month": "day", "year": "month"}
+MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+
+
+def window(period: str, offset: int) -> dict:
+    """Début et fin (heure locale, fin exclue) de la période, et de la précédente pour comparer."""
+    return fetchone(f"""
+        WITH b AS (SELECT date_trunc(%(p)s, NOW() {LOCAL}) - %(o)s * ('1 ' || %(p)s)::interval AS start)
+        SELECT start, start + ('1 ' || %(p)s)::interval AS end, start - ('1 ' || %(p)s)::interval AS prev FROM b""",
+        {"p": period, "o": offset})
+
+
+def series_label(period: str, d) -> str:
+    if period == "day":
+        return f"{d.hour:02d} h"
+    if period == "year":
+        return MOIS[d.month - 1]
+    return d.strftime("%d/%m")
 
 
 def deals() -> dict:
@@ -50,8 +74,15 @@ def email_stats(where: str, params: list) -> dict:
 
 
 @router.get("")
-def get_stats(days: int = Query(30, ge=0, le=365)):
-    period, params = ("COALESCE(m.sent_at, m.created_at) >= NOW() - make_interval(days => %s)", [days]) if days else ("TRUE", [])
+def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period] = Query(None, alias="period"),
+              offset: int = Query(0, ge=0, le=500)):
+    """Statistiques sur les N derniers jours, ou sur une période calendaire (period + offset : 0 = en cours)."""
+    win = window(period_kind, offset) if period_kind else None
+    ts = f"(COALESCE(m.sent_at, m.created_at) {LOCAL})"
+    if win:
+        period, params = f"{ts} >= %s AND {ts} < %s", [win["start"], win["end"]]
+    else:
+        period, params = ("COALESCE(m.sent_at, m.created_at) >= NOW() - make_interval(days => %s)", [days]) if days else ("TRUE", [])
 
     def funnel(table: str, contacted: str, replied: str, won: str) -> dict:
         return fetchone(f"""SELECT COUNT(*) AS total,
@@ -64,13 +95,25 @@ def get_stats(days: int = Query(30, ge=0, le=365)):
     brands = funnel("brands", "('contacted','replied','meeting','signed','lost')", "('replied','meeting','signed')", "signed")
     creators = funnel("creators", "('contacted','replied','registered','lost')", "('replied','registered')", "registered")
 
-    activity = fetchall("""
-        SELECT to_char(d, 'DD/MM') AS date,
-               COUNT(m.id) FILTER (WHERE m.direction = 'outbound' AND m.status IN ('sent', 'bounced')) AS sent,
-               COUNT(m.id) FILTER (WHERE m.direction = 'inbound' AND m.sentiment IN ('positive', 'negative', 'neutral')) AS replies
-        FROM generate_series(CURRENT_DATE - 13, CURRENT_DATE, interval '1 day') AS d
-        LEFT JOIN messages m ON COALESCE(m.sent_at, m.created_at)::date = d::date
-        GROUP BY d ORDER BY d""")
+    if win:
+        unit = BUCKET[period_kind]
+        activity = fetchall(f"""
+            SELECT d,
+                   COUNT(m.id) FILTER (WHERE m.direction = 'outbound' AND m.status IN ('sent', 'bounced')) AS sent,
+                   COUNT(m.id) FILTER (WHERE m.direction = 'inbound' AND m.sentiment IN ('positive', 'negative', 'neutral')) AS replies
+            FROM generate_series(%s::timestamp, %s::timestamp - ('1 ' || %s)::interval, ('1 ' || %s)::interval) AS d
+            LEFT JOIN messages m ON date_trunc(%s, {ts}) = d
+            GROUP BY d ORDER BY d""", [win["start"], win["end"], unit, unit, unit])
+        for a in activity:
+            a["date"] = series_label(period_kind, a.pop("d"))
+    else:
+        activity = fetchall("""
+            SELECT to_char(d, 'DD/MM') AS date,
+                   COUNT(m.id) FILTER (WHERE m.direction = 'outbound' AND m.status IN ('sent', 'bounced')) AS sent,
+                   COUNT(m.id) FILTER (WHERE m.direction = 'inbound' AND m.sentiment IN ('positive', 'negative', 'neutral')) AS replies
+            FROM generate_series(CURRENT_DATE - 13, CURRENT_DATE, interval '1 day') AS d
+            LEFT JOIN messages m ON COALESCE(m.sent_at, m.created_at)::date = d::date
+            GROUP BY d ORDER BY d""")
 
     by_sequence = []
     for s in fetchall("SELECT id, nom, canal, target_type, active FROM sequences ORDER BY created_at DESC LIMIT 20"):
@@ -95,8 +138,17 @@ def get_stats(days: int = Query(30, ge=0, le=365)):
             FROM creators WHERE niche IS NOT NULL GROUP BY 1
         ) x GROUP BY domaine ORDER BY SUM(brands) + SUM(creators) DESC LIMIT 20""")
 
+    extra = {}
+    if win:
+        created = f"(created_at {LOCAL}) >= %s AND (created_at {LOCAL}) < %s"
+        extra = {
+            "period": {"kind": period_kind, "offset": offset, "start": win["start"].isoformat(), "end": win["end"].isoformat()},
+            "previous_email": email_stats(f"{ts} >= %s AND {ts} < %s", [win["prev"], win["start"]]),
+            "new_brands": count(f"SELECT COUNT(*) FROM brands WHERE {created}", [win["start"], win["end"]]),
+            "new_creators": count(f"SELECT COUNT(*) FROM creators WHERE {created}", [win["start"], win["end"]]),
+        }
     return {
-        "days": days,
+        "days": days, **extra,
         "brands": brands, "creators": creators,
         "email": email_stats(period, params),
         "dms_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'instagram_dm' AND {period}", params),
@@ -122,13 +174,25 @@ UNION = """
 
 
 @router.get("/sources")
-def source_stats(days: int = Query(30, ge=7, le=90)):
-    """Prospects trouvés par jour et par outil, plus la qualité de ce que chaque outil ramène."""
-    rows = fetchall(f"""
-        SELECT to_char(d, 'DD/MM') AS date, x.tool, COUNT(x.tool) AS n
-        FROM generate_series(CURRENT_DATE - %s + 1, CURRENT_DATE, interval '1 day') AS d
-        LEFT JOIN ({UNION}) x ON x.created_at::date = d::date
-        GROUP BY d, x.tool ORDER BY d""", [days])
+def source_stats(days: int = Query(30, ge=7, le=90), period_kind: Optional[Period] = Query(None, alias="period"),
+                 offset: int = Query(0, ge=0, le=500)):
+    """Prospects trouvés par jour et par outil (ou sur une période calendaire), plus la qualité de chaque outil."""
+    win = window(period_kind, offset) if period_kind else None
+    if win:
+        unit = BUCKET[period_kind]
+        rows = fetchall(f"""
+            SELECT d, x.tool, COUNT(x.tool) AS n
+            FROM generate_series(%s::timestamp, %s::timestamp - ('1 ' || %s)::interval, ('1 ' || %s)::interval) AS d
+            LEFT JOIN ({UNION}) x ON date_trunc(%s, x.created_at {LOCAL}) = d
+            GROUP BY d, x.tool ORDER BY d""", [win["start"], win["end"], unit, unit, unit])
+        for r in rows:
+            r["date"] = series_label(period_kind, r.pop("d"))
+    else:
+        rows = fetchall(f"""
+            SELECT to_char(d, 'DD/MM') AS date, x.tool, COUNT(x.tool) AS n
+            FROM generate_series(CURRENT_DATE - %s + 1, CURRENT_DATE, interval '1 day') AS d
+            LEFT JOIN ({UNION}) x ON x.created_at::date = d::date
+            GROUP BY d, x.tool ORDER BY d""", [days])
     daily: dict[str, dict] = {}
     for r in rows:
         day = daily.setdefault(r["date"], {"date": r["date"], "total": 0})
@@ -149,5 +213,5 @@ def source_stats(days: int = Query(30, ge=7, le=90)):
     for t in tools:
         t["label"] = TOOLS.get(t["tool"], t["tool"])
     keys = ("today", "week", "month", "total", "qualified", "with_email", "contacted", "replied")
-    return {"days": days, "daily": list(daily.values()), "tools": tools, "labels": TOOLS,
+    return {"days": days, "period": period_kind, "daily": list(daily.values()), "tools": tools, "labels": TOOLS,
             "global": {k: sum(t[k] for t in tools) for k in keys}}
