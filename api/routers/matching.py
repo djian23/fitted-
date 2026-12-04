@@ -89,8 +89,81 @@ def _n(v) -> str:
 
 
 def pitch(brand: dict, creator: dict) -> dict:
-    """Quoi dire à chacun : deux messages prêts à envoyer, rédigés à partir des deux fiches."""
-    dom = DOMAIN_FR.get(brand.get("secteur") or creator.get("niche") or "", brand.get("secteur") or creator.get("niche") or "")
+    """Quoi dire à chacun : deux messages prêts à envoyer, rédigés à partir des deux fiches.
+    L'argument, le format conseillé et le moment à préparer dépendent du groupe du domaine (rapport commercial, § 7).
+    Textes neutres en genre (« ce profil », « la marque ») ; aucun chiffre qui ne vienne pas des fiches."""
+    from datetime import date
+
+    slug = brand.get("secteur") or creator.get("niche") or ""
+    dom = DOMAIN_FR.get(slug, slug)
+    groupes = {
+        "mode": "mode modehomme chaussures maroquinerie lingerie lunettes bijoux montres secondemain luxe",
+        "beaute": "beaute parfums coiffure ongles bienetre yoga nutrition spa",
+        "sante": "pharmacie dentaire audition kine cliniques materielmedical santementale",
+        "food": "food restaurants boulangerie epicerie cafe vins bio traiteur",
+        "maison": "lifestyle maison mobilier jardin bricolage cuisine electromenager",
+        "famille": "famille bebe jouets animaux",
+        "loisirs": "sport fitness outdoor velo glisse jeuxvideo livres musique photo loisirscreatifs",
+        "voyage": "voyage hotels evenementiel mariage",
+        "services": "tech applications ecommerce immobilier auto finance formation emploi b2b",
+        "engage": "ecologie associations artisans",
+    }
+    groupe = next((g for g, slugs in groupes.items() if slug in slugs.split()), "")
+    # (argument pour la marque, format conseillé, [(mois de début, moment à préparer)])
+    conseils = {
+        "mode": ("Ses contenus portés peuvent servir à la fois sur Instagram, sur vos fiches produit et en publicité.",
+                 "un Reel d'essayage et quelques stories avec la taille portée",
+                 [(1, "les soldes et les collections de printemps"), (3, "la fête des mères et les beaux jours"),
+                  (6, "les soldes d'été"), (8, "la rentrée et l'automne-hiver"), (10, "le Black Friday et les cadeaux de fin d'année")]),
+        "beaute": ("Un test détaillé (texture, routine, avis sincère) rassure avant l'achat.",
+                   "un Reel de routine et une story de questions-réponses",
+                   [(1, "les bonnes résolutions"), (3, "le solaire et la fête des mères"), (5, "l'été"),
+                    (9, "la rentrée"), (10, "les coffrets de fin d'année")]),
+        "sante": ("Ses contenus restent pédagogiques, sans promesse de résultat, et sont relus avant publication.",
+                  "un Reel pédagogique « comment bien utiliser… » avec la mention « Collaboration commerciale »",
+                  [(1, "les bonnes résolutions"), (5, "le solaire et les allergies"), (9, "la prévention de l'hiver")]),
+        "food": ("Une dégustation filmée, avec un code, permet de suivre ce que la collaboration apporte.",
+                 "un Reel de dégustation ou de recette et un code partagé en story",
+                 [(2, "la Saint-Valentin et la Chandeleur"), (3, "Pâques"), (5, "les terrasses et la fête des pères"),
+                  (9, "la rentrée"), (10, "les fêtes de fin d'année")]),
+        "maison": ("Ses contenus montrent vos produits dans un vrai intérieur et restent utiles longtemps.",
+                   "un Reel avant-après ou une visite de son intérieur",
+                   [(1, "le rangement et les soldes"), (3, "le jardin et les travaux de printemps"),
+                    (8, "la rentrée et les déménagements"), (10, "la déco de Noël")]),
+        "famille": ("Un test sur plusieurs semaines rassure les parents comme les propriétaires d'animaux.",
+                    "un format « un mois avec… » raconté en stories",
+                    [(1, "les listes de naissance"), (4, "la fête des mères et les beaux jours"),
+                     (7, "la rentrée scolaire"), (9, "les cadeaux de Noël")]),
+        "loisirs": ("Un test en conditions réelles, dans sa pratique, parle plus qu'une fiche produit.",
+                    "un Reel en situation (entraînement, sortie, session) puis un retour après quelques semaines",
+                    [(1, "les bonnes résolutions"), (3, "la saison des courses et des sorties"), (6, "l'été"),
+                     (9, "la rentrée"), (10, "Noël")]),
+        "voyage": ("Un séjour raconté, avec un lien de réservation directe, aide à remplir les périodes creuses.",
+                   "des Reels « week-end à… » et des stories pendant le séjour",
+                   [(1, "les réservations d'été"), (3, "les ponts de mai"), (9, "l'arrière-saison"), (10, "les fêtes et le ski")]),
+        "services": ("Une démonstration filmée explique le produit mieux qu'une page de présentation, et un code ou un lien suivi mesure le résultat.",
+                     "un Reel de démonstration ou un format « je teste pendant 30 jours »",
+                     [(1, "les bonnes résolutions"), (9, "la rentrée"), (11, "le Black Friday et Noël")]),
+        "engage": ("Ses contenus racontent votre démarche et vos coulisses, sans gros budget publicitaire.",
+                   "une visite des coulisses en Reel et une story qui renvoie vers le site de la marque",
+                   [(3, "les beaux jours et les marchés"), (11, "les cadeaux et les dons de fin d'année")]),
+        # Domaines encadrés hors du groupe Santé
+        "nutrition": ("Ses contenus restent sur l'usage et la routine, sans allégation de santé non autorisée, et sont relus avant publication.",
+                      "un Reel « dans ma routine » avec les mentions obligatoires",
+                      [(1, "les bonnes résolutions"), (9, "la rentrée")]),
+        "vins": ("Son audience est majeure et ses contenus restent informatifs (origine, savoir-faire), comme l'exige la loi Evin.",
+                 "une visite du domaine ou de la cave, centrée sur le savoir-faire",
+                 [(9, "les vendanges"), (11, "la fin d'année")]),
+        "finance": ("Ses contenus restent pédagogiques, sans promesse de rendement, avec les mentions obligatoires.",
+                    "un Reel pédagogique « comment fonctionne… »",
+                    [(1, "les bonnes résolutions"), (9, "la rentrée")]),
+    }
+    encadre = groupe == "sante" or slug in ("nutrition", "vins", "finance")
+    argument, fmt, moments = conseils.get(slug) or conseils.get(groupe) or (
+        "Ses contenus peuvent servir sur Instagram comme sur votre site.", "un Reel et quelques stories", [])
+    mois = date.today().month
+    moment = next((t for m, t in moments if m > mois), moments[0][1] if moments else "")
+
     handle = f"@{creator['instagram_handle']}"
     first = ((creator.get("nom") or "").split() or [""])[0]
     c_prenom = first.title() if first.isalpha() and 2 <= len(first) <= 15 else ""
@@ -101,31 +174,46 @@ def pitch(brand: dict, creator: dict) -> dict:
         facts.append(f"{float(creator['engagement_rate']):.1f} % d'engagement".replace(".", ","))
     if (creator.get("avg_views") or 0) >= 1000:
         facts.append(f"environ {_n(creator['avg_views'])} vues par vidéo")
-    partners = [m for m in (creator.get("marques_partenaires") or []) if m != (brand.get("instagram_handle") or "").lower()][:2]
+    b_handle = (brand.get("instagram_handle") or "").lower()
+    partners = [m for m in (creator.get("marques_partenaires") or []) if m.lower() != b_handle][:2]
+    deja_cite = bool(b_handle) and b_handle in [m.lower() for m in (creator.get("marques_partenaires") or [])]
+
     lines_b = [f"Bonjour{' ' + brand['prenom_decideur'] if brand.get('prenom_decideur') else ''},", "",
-               f"J'ai un profil à vous proposer pour {brand['nom']} : {handle}, "
-               f"créateur de contenu {dom}{' à ' + creator['ville'] if creator.get('ville') else ''}"
+               f"J'ai un profil à vous proposer pour {brand['nom']} : {handle}, qui crée du contenu {dom}"
+               f"{' à ' + creator['ville'] if creator.get('ville') else ''}"
                + (f" ({', '.join(facts)})." if facts else ".")]
+    if deja_cite:
+        lines_b.append(f"Ce profil a déjà parlé de {brand['nom']} dans ses publications.")
     if partners:
         lines_b.append(f"Ce profil a déjà collaboré avec {' et '.join('@' + p for p in partners)} et connaît donc l'exercice.")
     same_city = brand.get("ville") and (brand["ville"] or "").lower() == (creator.get("ville") or "").lower()
     if same_city:
         lines_b.append(f"Ce profil est basé à {brand['ville']}, comme vous : un tournage en boutique ou sur place est possible.")
-    lines_b += ["Son audience correspond à votre univers et à vos clients.", "",
-                "Souhaitez-vous que je vous envoie son profil détaillé et ses tarifs ?"]
+    lines_b.append(argument)
+    lines_b.append(f"Je vous propose {fmt}" + (f", à préparer pour {moment}." if moment else "."))
+    if encadre:
+        lines_b.append("Votre secteur est encadré : le contenu sera relu avant publication, sans promesse de résultat.")
+    lines_b += ["", "Souhaitez-vous que je vous envoie son profil détaillé et ses tarifs ?"]
+
     lines_c = [f"Salut{' ' + c_prenom if c_prenom else ''},", "",
                f"J'ai une marque {dom} qui pourrait te plaire : {brand['nom']}"
                + (f" ({brand['ville']})" if brand.get("ville") else "")
-               + (f", leur site : {brand['domaine']}" if brand.get("domaine") else "")
-               + (f", leur Instagram : @{brand['instagram_handle']}" if brand.get("instagram_handle") else "") + "."]
+               + (f", site : {brand['domaine']}" if brand.get("domaine") else "")
+               + (f", Instagram : @{brand['instagram_handle']}" if brand.get("instagram_handle") else "") + "."]
+    if deja_cite:
+        lines_c.append("Tu as déjà parlé de cette marque : ce serait une suite naturelle.")
     if brand.get("a_pub_meta"):
-        lines_c.append("Ils investissent déjà en publicité sur Instagram, donc il y a un vrai budget derrière.")
+        lines_c.append("La marque investit déjà en publicité sur Instagram, donc il y a un vrai budget derrière.")
     if brand.get("est_ecommerce"):
-        lines_c.append("Ils vendent en ligne : une collaboration avec code promo ou lien suivi est facile à mettre en place.")
-    lines_c += ["Ton contenu colle bien à leur univers.", "", "Ça te dit que je te mette en relation avec eux ?"]
+        lines_c.append("Elle vend en ligne : une collaboration avec code promo ou lien suivi est facile à mettre en place.")
+    lines_c.append(f"Le format qui marche bien dans ce domaine : {fmt}.")
+    if encadre:
+        lines_c.append("Le secteur est encadré : pas de promesse de résultat, et le contenu est relu avant publication.")
+    lines_c += ["", "Ça te dit que je te mette en relation avec la marque ?"]
     return {
-        "brand": {"subject": f"Un créateur {dom} pour {brand['nom']}", "body": "\n".join(lines_b)},
+        "brand": {"subject": f"Un profil {dom} pour {brand['nom']}", "body": "\n".join(lines_b)},
         "creator": {"subject": f"Une collaboration avec {brand['nom']} ?", "body": "\n".join(lines_c)},
+        "conseil": {"argument": argument, "format": fmt, "moment": moment, "encadre": encadre},
     }
 
 

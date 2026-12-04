@@ -413,7 +413,7 @@ const SECTEURS = [
       sujet: 'créateurs {domaine} pour {marque}',
       probleme: 'Une pièce se vend mieux quand on la voit portée par quelqu’un qui nous ressemble, ce que les photos studio montrent rarement.',
       offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés (5 000 à 100 000 abonnés) aux styles et morphologies variés, dont les contenus portés peuvent aussi servir sur vos fiches produit.',
-      exemple: 'Pour être concret, voici le type de profil que j’imagine pour {marque} : quelqu’un qui publie ses tenues du quotidien, filme ses essayages en Reels et dont la communauté demande la taille ou la référence en commentaire.',
+      exemple: 'Concrètement, voici le type de profil que j’imagine pour {marque} : quelqu’un qui publie ses tenues du quotidien, filme ses essayages en Reels et dont la communauté demande la taille ou la référence en commentaire.',
       moment: 'Les collections de printemps se préparent dès janvier, et les cadeaux de fin d’année dès octobre',
     },
     createur: {
@@ -435,7 +435,7 @@ const SECTEURS = [
     },
     createur: {
       resume: 'Des marques qui cherchent des tests sincères : routines, textures, avis détaillés.',
-      marques: 'beauté et bien-être qui cherchent des tests sincères : routines, textures, avis détaillés',
+      marques: 'beauté et bien-être qui cherchent des tests sincères (routines, textures, avis détaillés)',
       concret: 'Concrètement, c’est par exemple un produit à tester deux semaines puis un Reel de ta routine. Tu donnes ton avis sincère, et ce que tu reçois est fixé dans le contrat avant de commencer.',
       dm: 'beauté qui cherchent des tests sincères', dmExemple: 'un produit à tester et un Reel de ta routine',
     },

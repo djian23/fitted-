@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { OPT_OUT, effectiveSubjects, renderParts } from '../../lib/templates'
+import { effectiveSubjects, footerFor, renderParts } from '../../lib/templates'
 
 // Texte rendu : ce qui vient d'une variable est surligné
 function Rendered({ template, vars }) {
@@ -12,7 +12,8 @@ function Rendered({ template, vars }) {
 
 /**
  * Aperçu d'une étape telle que le prospect la recevra : variables remplacées comme le fait le worker,
- * objet réel (« Re: … » pour une relance sans objet), signature et mention de désinscription.
+ * objet réel (« Re: … » pour une relance sans objet), signature, origine des coordonnées et mention STOP
+ * (vouvoiement pour une marque, tutoiement pour un créateur, comme le worker).
  */
 export default function MessagePreview({ canal, steps, index, sample, mail }) {
   const step = steps[index]
@@ -56,14 +57,14 @@ export default function MessagePreview({ canal, steps, index, sample, mail }) {
         <div className="px-3.5 py-3.5 text-sm text-tx leading-relaxed whitespace-pre-wrap break-words">
           <Rendered template={step.body} vars={vars} />
           {signature && <div className="mt-[1.6em]">{signature}</div>}
-          <div className="mt-[1.6em] text-tx3">{OPT_OUT}</div>
+          <div className="mt-[1.6em] text-tx3 whitespace-pre-line">{footerFor(sample.kind)}</div>
         </div>
       </div>
       <p className="text-xs text-tx3 leading-relaxed">
         {autoSubject && 'Relance envoyée en réponse au message précédent, dans la même conversation. '}
         {signature
-          ? 'Ta signature et la mention de désinscription sont ajoutées automatiquement.'
-          : <>La mention de désinscription est ajoutée automatiquement. Tu n’as pas encore de signature : <Link to="/settings" className="link">ajoute-la dans Réglages</Link>, elle sera placée à la fin de chaque email.</>}
+          ? 'Ta signature, l’origine des coordonnées et la mention STOP sont ajoutées automatiquement.'
+          : <>L’origine des coordonnées et la mention STOP sont ajoutées automatiquement. Tu n’as pas encore de signature : <Link to="/settings" className="link">ajoute-la dans Réglages</Link>, elle sera placée à la fin de chaque email.</>}
       </p>
     </div>
   )

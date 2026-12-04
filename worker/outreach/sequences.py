@@ -187,7 +187,8 @@ def with_footer(body: str, cfg: dict, opt_out: bool, kind: str = "brand") -> str
 
 def sent_today(type_: str) -> int:
     return fetchone(
-        "SELECT COUNT(*) AS n FROM messages WHERE direction = 'outbound' AND type = %s AND status = 'sent' "
+        # un rebond a bien été envoyé : il compte dans le plafond du jour (B7)
+        "SELECT COUNT(*) AS n FROM messages WHERE direction = 'outbound' AND type = %s AND status IN ('sent', 'bounced') "
         "AND sent_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Paris') AT TIME ZONE 'Europe/Paris'",
         [type_])["n"]
 
@@ -202,7 +203,17 @@ def auto_enroll() -> int:
         if seq["canal"] == "email":
             channel = "COALESCE(p.email_decideur, p.email_contact) IS NOT NULL" if brand else "p.email IS NOT NULL"
         else:
+            from outreach.instagram_dm import configured
+            if not configured():                 # DMs désactivés tant qu'aucun compte Instagram n'est configuré
+                continue
             channel = "p.instagram_pk IS NOT NULL"
+        # Liste d'exclusion : adresse, domaine (site ou adresse) ou compte Instagram
+        emails = "lower(p.email_contact), lower(p.email_decideur)" if brand else "lower(p.email)"
+        domains = (f"lower(p.domaine), split_part(lower(COALESCE(p.email_decideur, p.email_contact)), '@', 2)" if brand
+                   else "split_part(lower(p.email), '@', 2)")
+        channel += (" AND NOT EXISTS (SELECT 1 FROM suppressions z WHERE (z.kind = 'email' AND z.value IN (" + emails + ")) "
+                    "OR (z.kind = 'domain' AND z.value IN (" + domains + ")) "
+                    "OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle)))")
         cond, params = "", [seq["id"], seq["auto_score_min"]]
         if seq.get("auto_domaine"):
             cond, params = f"AND p.{dom} = %s", params + [seq["auto_domaine"]]
@@ -219,15 +230,56 @@ def auto_enroll() -> int:
 
 
 # ── Envois ────────────────────────────────────────────────────────────────────
+# Imports propres à l'envoi, regroupés ici pour ne pas toucher à l'en-tête du fichier.
+import re  # noqa: E402,F811
+from database import prospect_suppression, suppress_prospect  # noqa: E402
+from outreach import instagram_dm as igdm  # noqa: E402
+from outreach.mailer import (AuthError, BlockedError, QuotaError, RecipientError,  # noqa: E402
+                             TransientError, mail_paused, set_mail_health)
 
-def _fail(ps: dict, error: str, final: bool = False):
+MAX_QUEUED_TRIES = 5
+_queued_retry: dict = {}         # message en file → pas de nouvel essai avant cette heure (après une panne réseau)
+SUPPRESSION_REASONS = {"stop": "a répondu STOP", "refus": "ne veut plus être contacté", "rebond": "adresse inexistante",
+                       "suppression": "fiche supprimée", "manuel": "ajouté à la main", "parti": "a quitté la société"}
+
+
+class Skip(Exception):
+    """Ce prospect ne doit pas recevoir le message (pas d'adresse, liste d'exclusion)."""
+
+    def __init__(self, message: str, status: str = "failed"):
+        super().__init__(message)
+        self.status = status
+
+
+def excluded(kind: str, p: dict, email: str | None = None) -> str | None:
+    """Motif lisible si le prospect (ou l'adresse visée) est dans la liste d'exclusion."""
+    row = prospect_suppression(kind, p, email)
+    if not row:
+        return None
+    return f"Dans la liste d'exclusion ({SUPPRESSION_REASONS.get(row['reason'], row['reason'] or 'ajouté à la main')} : {row['value']})"
+
+
+def _fail(ps: dict, error: str, final: bool = False, delay_minutes: int = 24 * 60):
+    """Échec imputé au prospect : 3 essais au plus, espacés (1 jour par défaut)."""
     attempts = ps["attempts"] + 1
     if final or attempts >= 3:
         execute("UPDATE prospect_sequences SET status = 'failed', attempts = %s, last_error = %s WHERE id = %s",
                 [attempts, error[:300], ps["id"]])
     else:
-        execute("UPDATE prospect_sequences SET attempts = %s, last_error = %s, next_send_at = NOW() + interval '1 day' "
-                "WHERE id = %s", [attempts, error[:300], ps["id"]])
+        execute("UPDATE prospect_sequences SET attempts = %s, last_error = %s, "
+                "next_send_at = NOW() + %s * interval '1 minute' WHERE id = %s",
+                [attempts, error[:300], delay_minutes, ps["id"]])
+
+
+def _postpone(ps: dict, error: str, minutes: int):
+    """Panne qui ne vient pas du prospect : on le repousse sans compter d'essai (la file n'est jamais bloquée)."""
+    execute("UPDATE prospect_sequences SET last_error = %s, next_send_at = NOW() + %s * interval '1 minute' WHERE id = %s",
+            [error[:300], minutes, ps["id"]])
+
+
+def _stop(kind: str, ps: dict, p: dict, reason: str):
+    execute("UPDATE prospect_sequences SET status = 'stopped', last_error = %s WHERE id = %s", [reason[:300], ps["id"]])
+    log_activity(kind, p["id"], "system", f"Relances arrêtées : {reason}")
 
 
 def _advance(ps: dict, steps: list, idx: int):
@@ -248,7 +300,10 @@ def _mark_contacted(kind: str, p: dict):
 def send_step_email(mailer, cfg: dict, ps: dict, kind: str, p: dict, step: dict, idx: int) -> None:
     to = prospect_email(kind, p)
     if not to:
-        raise MailError("Pas d'adresse email")
+        raise Skip("Pas d'adresse email")
+    why = excluded(kind, p, to)
+    if why:
+        raise Skip(why, status="stopped")
     col = "brand_id" if kind == "brand" else "creator_id"
     v = variables(kind, p)
     previous = fetchone(
@@ -258,13 +313,17 @@ def send_step_email(mailer, cfg: dict, ps: dict, kind: str, p: dict, step: dict,
     if not subject:
         base = (previous or {}).get("subject") or "Fitted"
         subject = base if base.lower().startswith("re:") else f"Re: {base}"
-    body = with_footer(render(step.get("body", ""), v), cfg, opt_out=True)
+    body = with_footer(render(step.get("body", ""), v), cfg, opt_out=True, kind=kind)
     to_name = " ".join(x for x in (v.get("prenom"), v.get("nom") if kind == "brand" else None) if x) or p.get("nom") or ""
-    msg = compose(cfg, to, to_name, subject, body, reply_to_id=(previous or {}).get("external_id"))
-    result = mailer.send(msg, thread_ref=(previous or {}).get("thread_ref") if cfg["mode"] == "google" else None)
-    save_message({"type": "email", "direction": "outbound", "status": "sent", col: p["id"],
-                  "sequence_id": ps["sequence_id"], "step": idx + 1, "subject": subject, "body": body,
-                  "to_email": to, "from_email": cfg["email"], "external_id": result["external_id"],
+    msg = compose(cfg, to, to_name, subject, body, reply_to_id=(previous or {}).get("external_id"), unsubscribe=True)
+    record = {"type": "email", "direction": "outbound", col: p["id"], "sequence_id": ps["sequence_id"], "step": idx + 1,
+              "subject": subject, "body": body, "to_email": to, "from_email": cfg["email"]}
+    try:
+        result = mailer.send(msg, thread_ref=(previous or {}).get("thread_ref") if cfg["mode"] == "google" else None)
+    except RecipientError as e:          # trace dans la fiche : on voit quelle adresse a été refusée et pourquoi
+        save_message({**record, "status": "failed", "error": str(e)[:300], "created_at": datetime.now(timezone.utc)})
+        raise
+    save_message({**record, "status": "sent", "external_id": result["external_id"],
                   "thread_ref": (previous or {}).get("thread_ref") or result["thread_ref"],
                   "sent_at": datetime.now(timezone.utc)})
 
@@ -279,43 +338,101 @@ def pending(canal: str, limit: int) -> list[dict]:
            ORDER BY ps.next_send_at LIMIT %s""", [canal, limit])
 
 
-def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mailer=None, cfg=None, dm_sender=None) -> dict:
-    sent = {"email": 0, "instagram_dm": 0}
-    cfg = cfg or load_config()
-
-    # Emails
-    if cfg:
-        room = min(max_emails, int(cfg.get("daily_limit") or DEFAULT_DAILY_EMAILS) - sent_today("email"))
-        rows = pending("email", room) if room > 0 else []
+def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
+    """Un passage d'envoi. Chaque erreur est triée : seul un problème du destinataire pénalise le prospect."""
+    sent, refused, own = 0, 0, mailer is None
+    rows = pending("email", room + 10)           # quelques lignes de plus : une fiche écartée ne consomme pas d'envoi
+    try:
         for i, ps in enumerate(rows):
+            if sent >= room:
+                break
             kind, p = ("brand", ps["brand"]) if ps["brand"] else ("creator", ps["creator"])
             steps, idx = ps["seq"]["steps"], ps["current_step"]
-            if p["status"] in CLOSED or idx >= len(steps):
+            if not p or p["status"] in CLOSED or idx >= len(steps):
                 execute("UPDATE prospect_sequences SET status = %s WHERE id = %s",
                         ["completed" if idx >= len(steps) else "stopped", ps["id"]])
                 continue
             try:
                 mailer = mailer or get_mailer(cfg)
                 send_step_email(mailer, cfg, ps, kind, p, steps[idx], idx)
-            except MailError as e:
-                if "Pas d'adresse" in str(e):
+            except Skip as e:
+                if e.status == "stopped":
+                    _stop(kind, ps, p, str(e))
+                else:
                     _fail(ps, str(e), final=True)
-                elif "destinataire" in str(e):
-                    _fail(ps, str(e))
-                else:                           # panne côté boîte mail : le prospect n'y est pour rien
-                    execute("UPDATE prospect_sequences SET last_error = %s WHERE id = %s", [str(e)[:300], ps["id"]])
-                    logger.error(f"Envoi interrompu : {e}")
+                continue
+            except RecipientError as e:                  # adresse invalide, 550… : ce prospect seulement
+                _fail(ps, str(e), final=True)
+                if e.permanent:
+                    suppress_prospect(kind, p, "rebond", emails=[prospect_email(kind, p)], whole=False)
+                log_activity(kind, p["id"], "system", f"Email refusé, relances arrêtées : {e}")
+                refused += 1
+                if refused >= 3:                         # trois refus d'affilée : sans doute un souci de notre côté
+                    set_mail_health("refused", f"Trois adresses refusées d'affilée (dernière : {e}). "
+                                               "Envois suspendus 1 h par précaution.", minutes=60)
                     break
                 continue
-            sent["email"] += 1
+            except QuotaError as e:
+                set_mail_health("quota", str(e), minutes=e.minutes)
+                break
+            except AuthError as e:
+                set_mail_health("auth", str(e), minutes=10)
+                break
+            except BlockedError as e:
+                set_mail_health("blocked", f"{e}. Envois suspendus 24 h : vérifie SPF, DKIM et DMARC.", minutes=24 * 60)
+                break
+            except TransientError as e:
+                if e.per_recipient:                      # refus temporaire de CE serveur : on réessaiera plus tard
+                    _fail(ps, str(e), delay_minutes=e.minutes)
+                    continue
+                _postpone(ps, str(e), e.minutes)
+                set_mail_health("network", str(e))
+                break
+            except MailError as e:                       # erreur inconnue : on repousse cette fiche, sans pénalité
+                _postpone(ps, str(e), 30)
+                logger.error(f"Envoi interrompu : {e}")
+                break
+            refused = 0
+            sent += 1
+            set_mail_health("ok")
             _advance(ps, steps, idx)
             _mark_contacted(kind, p)
-            if i < len(rows) - 1:
+            if sent < room and i < len(rows) - 1:
                 time.sleep(random.uniform(*pause))
+    finally:
+        if own and mailer is not None and hasattr(mailer, "close"):
+            mailer.close()
+    return sent
 
-    # DMs Instagram (créateurs uniquement)
-    room = min(max_dms, MAX_DMS_PER_DAY - sent_today("instagram_dm"))
-    for ps in (pending("instagram_dm", room) if room > 0 else []):
+
+def _dm_replied(ps: dict, p: dict, checker) -> bool:
+    """Avant une relance DM : le créateur a-t-il répondu dans le fil ? Si oui, on arrête et on crée une tâche."""
+    prev = fetchone("SELECT external_id FROM messages WHERE creator_id = %s AND sequence_id = %s AND type = 'instagram_dm' "
+                    "AND direction = 'outbound' AND external_id IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+                    [p["id"], ps["sequence_id"]])
+    if not prev or not checker(prev["external_id"]):
+        return False
+    execute("UPDATE prospect_sequences SET status = 'replied' WHERE id = %s", [ps["id"]])
+    execute("UPDATE creators SET status = 'replied' WHERE id = %s AND status IN ('discovered', 'qualified', 'contacted')",
+            [p["id"]])
+    title = f"Répondre à @{p['instagram_handle']} (DM Instagram)"
+    if not fetchone("SELECT 1 FROM tasks WHERE creator_id = %s AND done_at IS NULL AND title = %s", [p["id"], title]):
+        execute("INSERT INTO tasks (creator_id, title) VALUES (%s, %s)", [p["id"], title])
+    log_activity("creator", p["id"], "status", "Réponse reçue en DM Instagram, relances arrêtées")
+    return True
+
+
+def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
+    if dm_sender is None:                # envoi réel : seulement si un compte Instagram est configuré et pas en pause
+        if not igdm.configured():
+            return 0
+        if igdm.dm_paused():
+            return 0
+        dm_sender, dm_reply_checker = igdm.send_dm, dm_reply_checker or igdm.thread_has_reply
+    sent = 0
+    for ps in pending("instagram_dm", room + 5):
+        if sent >= room:
+            break
         p = ps["creator"]
         steps, idx = ps["seq"]["steps"], ps["current_step"]
         if not p or p["status"] in CLOSED or idx >= len(steps):
@@ -324,12 +441,22 @@ def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mai
         if not p.get("instagram_pk"):
             _fail(ps, "Identifiant Instagram inconnu", final=True)
             continue
+        why = excluded("creator", p, p.get("email"))
+        if why:
+            _stop("creator", ps, p, why)
+            continue
         text = render(steps[idx].get("body", ""), variables("creator", p))
         try:
-            if dm_sender is None:
-                from outreach.instagram_dm import send_dm
-                dm_sender = send_dm
+            if idx > 0 and dm_reply_checker and _dm_replied(ps, p, dm_reply_checker):
+                continue
             thread_id = dm_sender(p["instagram_pk"], text)
+        except igdm.DMAccountError as e:                 # compte bloqué / déconnecté : pause, le prospect n'y est pour rien
+            igdm.pause_dms(str(e))
+            break
+        except igdm.DMRecipientError as e:
+            _fail(ps, str(e), final=True)
+            log_activity("creator", p["id"], "system", f"DM impossible, relances arrêtées : {e}")
+            continue
         except Exception as e:
             _fail(ps, f"Instagram : {e}")
             logger.error(f"DM @{p['instagram_handle']} : {e}")
@@ -337,9 +464,30 @@ def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mai
         save_message({"type": "instagram_dm", "direction": "outbound", "status": "sent", "creator_id": p["id"],
                       "sequence_id": ps["sequence_id"], "step": idx + 1, "body": text,
                       "external_id": thread_id, "sent_at": datetime.now(timezone.utc)})
-        sent["instagram_dm"] += 1
+        sent += 1
         _advance(ps, steps, idx)
         _mark_contacted("creator", p)
+    return sent
+
+
+def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mailer=None, cfg=None, dm_sender=None,
+                      dm_reply_checker=None) -> dict:
+    sent = {"email": 0, "instagram_dm": 0}
+    cfg = cfg or load_config()
+
+    # Emails
+    if cfg:
+        paused = mail_paused()
+        room = min(max_emails, int(cfg.get("daily_limit") or DEFAULT_DAILY_EMAILS) - sent_today("email"))
+        if paused:
+            logger.warning(f"Envois d'emails en pause : {paused}")
+        elif room > 0:
+            sent["email"] = _send_emails(cfg, room, mailer, pause)
+
+    # DMs Instagram (créateurs uniquement)
+    room = min(max_dms, MAX_DMS_PER_DAY - sent_today("instagram_dm"))
+    if room > 0:
+        sent["instagram_dm"] = _send_dms(room, dm_sender, dm_reply_checker)
     if sent["email"] or sent["instagram_dm"]:
         logger.info(f"Séquences : {sent['email']} email(s), {sent['instagram_dm']} DM")
     return sent
@@ -347,31 +495,70 @@ def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mai
 
 # ── Emails écrits à la main depuis une fiche ──────────────────────────────────
 
+def _tries(error: str | None) -> int:
+    m = re.match(r"Essai (\d+)/", error or "")
+    return int(m.group(1)) if m else 0
+
+
 def send_queued(mailer=None, cfg=None) -> int:
+    now = datetime.now(timezone.utc)
     rows = fetchall("SELECT * FROM messages WHERE status = 'queued' AND direction = 'outbound' AND type = 'email' "
-                    "ORDER BY created_at LIMIT 10")
+                    "ORDER BY created_at LIMIT 40")
+    rows = [m for m in rows if _queued_retry.get(m["id"], now) <= now][:10]
     if not rows:
         return 0
     cfg = cfg or load_config()
-    done = 0
-    for m in rows:
-        kind, col = ("brand", "brand_id") if m.get("brand_id") else ("creator", "creator_id")
-        try:
-            if not cfg:
-                raise MailError("Aucune boîte mail connectée (Réglages → Email)")
-            mailer = mailer or get_mailer(cfg)
-            last = fetchone(
-                f"SELECT external_id, thread_ref FROM messages WHERE {col} = %s AND id <> %s AND external_id IS NOT NULL "
-                "AND type = 'email' AND status IN ('sent', 'received') ORDER BY created_at DESC LIMIT 1", [m[col], m["id"]])
-            msg = compose(cfg, m["to_email"], "", m["subject"] or "Fitted", with_footer(m["body"], cfg, opt_out=False),
-                          reply_to_id=(last or {}).get("external_id"))
-            result = mailer.send(msg, thread_ref=(last or {}).get("thread_ref") if cfg["mode"] == "google" else None)
-            execute("UPDATE messages SET status = 'sent', external_id = %s, thread_ref = %s, from_email = %s, "
-                    "sent_at = NOW(), error = NULL WHERE id = %s",
-                    [result["external_id"], (last or {}).get("thread_ref") or result["thread_ref"], cfg["email"], m["id"]])
-            _mark_contacted(kind, {"id": m[col]})
-            done += 1
-        except MailError as e:
-            execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s", [str(e)[:300], m["id"]])
-            log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
+    if cfg and mail_paused():
+        return 0                                         # les messages restent en file
+    done, own = 0, mailer is None
+    try:
+        for m in rows:
+            kind, col = ("brand", "brand_id") if m.get("brand_id") else ("creator", "creator_id")
+            try:
+                if not cfg:
+                    raise MailError("Aucune boîte mail connectée (Réglages → Email)")
+                p = fetchone(f"SELECT * FROM {'brands' if kind == 'brand' else 'creators'} WHERE id = %s", [m[col]]) or {}
+                why = excluded(kind, p, m["to_email"])
+                if why:
+                    raise Skip(f"Pas envoyé : {why[0].lower()}{why[1:]}")
+                mailer = mailer or get_mailer(cfg)
+                last = fetchone(
+                    f"SELECT external_id, thread_ref FROM messages WHERE {col} = %s AND id <> %s AND external_id IS NOT NULL "
+                    "AND type = 'email' AND status IN ('sent', 'received') ORDER BY created_at DESC LIMIT 1", [m[col], m["id"]])
+                msg = compose(cfg, m["to_email"], "", m["subject"] or "Fitted", with_footer(m["body"], cfg, opt_out=False),
+                              reply_to_id=(last or {}).get("external_id"))
+                result = mailer.send(msg, thread_ref=(last or {}).get("thread_ref") if cfg["mode"] == "google" else None)
+                execute("UPDATE messages SET status = 'sent', external_id = %s, thread_ref = %s, from_email = %s, "
+                        "sent_at = NOW(), error = NULL WHERE id = %s",
+                        [result["external_id"], (last or {}).get("thread_ref") or result["thread_ref"], cfg["email"], m["id"]])
+                _queued_retry.pop(m["id"], None)
+                set_mail_health("ok")
+                _mark_contacted(kind, {"id": m[col]})
+                done += 1
+            except (QuotaError, AuthError, BlockedError) as e:      # la boîte est en cause : le message reste en file
+                state = "quota" if isinstance(e, QuotaError) else "auth" if isinstance(e, AuthError) else "blocked"
+                minutes = e.minutes if isinstance(e, QuotaError) else 10 if isinstance(e, AuthError) else 24 * 60
+                set_mail_health(state, str(e), minutes=minutes)
+                execute("UPDATE messages SET error = %s WHERE id = %s", [f"En attente : {e}"[:300], m["id"]])
+                break
+            except TransientError as e:                             # réseau : nouvel essai avec un délai croissant
+                tries = _tries(m.get("error")) + 1
+                if tries >= MAX_QUEUED_TRIES:
+                    execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s",
+                            [f"Échec après {tries} essais : {e}"[:300], m["id"]])
+                    log_activity(kind, m[col], "system", f"Email non envoyé après {tries} essais : {e}")
+                else:
+                    execute("UPDATE messages SET error = %s WHERE id = %s",
+                            [f"Essai {tries}/{MAX_QUEUED_TRIES} raté, nouvel essai bientôt : {e}"[:300], m["id"]])
+                    _queued_retry[m["id"]] = now + timedelta(minutes=5 * 2 ** (tries - 1))
+                if not e.per_recipient:
+                    break
+            except (Skip, MailError) as e:                          # destinataire refusé, exclu, ou pas de boîte
+                execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s", [str(e)[:300], m["id"]])
+                if isinstance(e, RecipientError) and e.permanent:
+                    suppress_prospect(kind, {}, "rebond", emails=[m["to_email"]], whole=False)
+                log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
+    finally:
+        if own and mailer is not None and hasattr(mailer, "close"):
+            mailer.close()
     return done
