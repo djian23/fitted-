@@ -80,6 +80,12 @@ def settings() -> dict:
     now = datetime.now(timezone.utc).isoformat()
     s = json.loads(json.dumps(SETTINGS))
     s["worker"]["seen_at"] = s["mail"]["connected_at"] = s["llm"]["last_ok_at"] = now
+    s["integrations"].update(unipile=True, unipile_linkedin=True)          # comptes Unipile fictifs (.demo)
+    try:
+        from routers.unipile import alerts
+        s["pauses"] = {"mail": None, "dm": None, "unipile": alerts()}
+    except Exception:
+        s["pauses"] = {"mail": None, "dm": None, "unipile": []}
     return s
 
 
@@ -91,7 +97,7 @@ def _seeded_at() -> float | None:
             # Une démo créée avant l'ajout des contrats est recréée (tables manquantes)
             cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at' "
                         "AND to_regclass('demo.contract_mails') IS NOT NULL AND to_regclass('demo.form_hits') IS NOT NULL "
-                        "AND to_regclass('demo.conversation_state') IS NOT NULL")
+                        "AND to_regclass('demo.conversation_state') IS NOT NULL AND to_regclass('demo.unipile_accounts') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
@@ -219,7 +225,17 @@ def tick():
             for _ in range(n):
                 row = (_fake_brand(rng, s["domaine"], s["ville"], s["id"]) if s["target"] == "brand"
                        else _fake_creator(rng, s["domaine"], s["ville"], s["id"], s["followers_min"], s["followers_max"]))
-                new += bool(_insert(cur, "brands" if s["target"] == "brand" else "creators", row))
+                if s["target"] == "brand" and "linkedin" in (s["sources"] or []):
+                    slug = row["domaine"].split(".")[0]
+                    row.update(source="linkedin", linkedin_url=f"https://www.linkedin.com/company/{slug}-demo/",
+                               effectif=rng.choice(["11 à 50 salariés", "2 à 10 salariés", "51 à 200 salariés"]))
+                bid = _insert(cur, "brands" if s["target"] == "brand" else "creators", row)
+                new += bool(bid)
+                if bid and s["target"] == "brand" and (s.get("options") or {}).get("decideurs"):
+                    first = rng.choice(["Camille", "Inès", "Hugo", "Léa", "Nina"])
+                    _insert(cur, "contacts", {"brand_id": bid, "nom": f"{first} Exemple", "role": rng.choice(
+                        ["Fondatrice", "Directeur marketing", "Responsable partenariats"]), "principal": True,
+                        "linkedin": f"https://www.linkedin.com/in/{_slug(first)}-{slug}-demo/", "source": "linkedin"})
             details = {src: {"found": n // len(s["sources"]), "new": new // len(s["sources"])} for src in s["sources"]}
             cur.execute("UPDATE searches SET checked_count = %s, found_count = %s, new_count = %s, details = %s WHERE id = %s",
                         [n * 4, n, new, json.dumps(details), s["id"]])
@@ -454,6 +470,7 @@ def seed(cur):
     _seed_fiches(cur, brands, creators, ago)
     _seed_forms(cur, brands, creators, ago)
     _seed_conversations(cur, seq_b, seq_c, ago)
+    _seed_unipile(cur, ago)
     import demo_history                      # un an d'historique pour les vues par mois et par année
     demo_history.seed_history(cur, now)
     rng.random()
@@ -927,3 +944,90 @@ def _seed_conversations(cur, seq_b, seq_c, ago):
         mail(c, "inbound", 0, 2, "Coucou ! Oui carrément, envoie-moi le lien, je suis curieuse de voir les marques.",
              channel="instagram_dm", sentiment="positive", key="creator_id")
         act(c, "status", "Statut : contacté → a répondu", 0, 2, key="creator_id")
+
+
+# ── Messageries Unipile (comptes et échanges fictifs, aucun appel réseau) ──────
+
+def _seed_unipile(cur, ago):
+    from routers.unipile import DEMO_ACCOUNTS
+    for a in DEMO_ACCOUNTS:
+        cur.execute("INSERT INTO unipile_accounts (account_id, provider, name, username, own_id, status, premium, connected_at) "
+                    "VALUES (%s, %s, %s, %s, %s, 'OK', %s, %s) ON CONFLICT DO NOTHING",
+                    [a["account_id"], a["provider"], a["name"], a["username"], a["own_id"], a["premium"], ago(a["days"])])
+    today = datetime.now(timezone.utc).astimezone().date()
+    for acc, action, n in (("demo-linkedin", "linkedin_invite", 7), ("demo-linkedin", "linkedin_message", 12),
+                           ("demo-linkedin", "linkedin_profile", 19), ("demo-linkedin", "search_rows", 140),
+                           ("demo-instagram", "instagram_dm", 6), ("demo-whatsapp", "whatsapp_chat", 1)):
+        cur.execute("INSERT INTO unipile_usage (day, account_id, action, n) VALUES ((NOW() AT TIME ZONE 'Europe/Paris')::date, "
+                    "%s, %s, %s) ON CONFLICT DO NOTHING", [acc, action, n])
+    steps = [dict(canal="linkedin", subject="", delay_days=0, accept_days=14,
+                  body="Bonjour {prenom}, je travaille avec des marques {domaine} françaises et leurs créatrices. "
+                       "Ravie d'échanger avec vous ici."),
+             dict(canal="linkedin", subject="", delay_days=2,
+                  body="Merci pour la mise en relation, {prenom}. Fitted sélectionne des micro-influenceuses vérifiées pour "
+                       "les marques comme {marque}. Voulez-vous que je vous envoie trois profils ?"),
+             dict(subject="Trois créatrices pour {marque}", delay_days=5,
+                  body="Bonjour {prenom},\n\nJe vous ai écrit sur LinkedIn : je peux vous envoyer trois profils {domaine} "
+                       "cette semaine. Intéressée ?")]
+    cur.execute("INSERT INTO sequences (nom, target_type, canal, active, auto_enroll, auto_score_min, steps) "
+                "VALUES ('Décideurs · LinkedIn puis email', 'brand', 'email', TRUE, FALSE, 50, %s) RETURNING id",
+                [json.dumps(steps)])
+    seq = cur.fetchone()["id"]
+
+    def brand(nom, prenom, status):
+        slug = _slug(nom)
+        cur.execute("INSERT INTO brands (nom, domaine, secteur, ville, source, status, prenom_decideur, nom_decideur, "
+                    "linkedin_url, effectif, created_at) VALUES (%s, %s, 'mode', 'Paris', 'linkedin', %s, %s, 'Fictif', %s, "
+                    "'11 à 50 salariés', %s) ON CONFLICT DO NOTHING RETURNING id",
+                    [nom, f"{slug}.example", status, prenom, f"https://www.linkedin.com/company/{slug}-demo/", ago(12)])
+        row = cur.fetchone()
+        if not row:
+            return None
+        cur.execute("INSERT INTO contacts (brand_id, nom, role, linkedin, linkedin_id, source, principal) "
+                    "VALUES (%s, %s, 'Fondatrice', %s, %s, 'linkedin', TRUE)",
+                    [row["id"], f"{prenom} Fictif", f"https://www.linkedin.com/in/{_slug(prenom)}-{slug}-demo/",
+                     f"ACoDEMO{slug[:6]}"])
+        return row["id"]
+
+    def msg(bid, direction, days, hours, body, step=None, variant="message", sentiment=None, chat="demo-chat-1"):
+        cur.execute("INSERT INTO messages (brand_id, type, direction, status, sequence_id, step, body, sentiment, chat_id, "
+                    "account_id, variant, external_id, sent_at, created_at) VALUES (%s, 'linkedin', %s, %s, %s, %s, %s, %s, "
+                    "%s, 'demo-linkedin', %s, %s, %s, %s)",
+                    [bid, direction, "sent" if direction == "outbound" else "received", seq, step, body, sentiment,
+                     chat if variant == "message" else None, variant, f"demo-li-{days}-{hours}-{direction}",
+                     ago(days, hours), ago(days, hours)])
+
+    # 1. Invitation acceptée, message envoyé, réponse positive : à traiter, « Répondre » passe par LinkedIn
+    b = brand("Maison Albâtre", "Hélène", "replied")
+    if b:
+        msg(b, "outbound", 6, 3, "Bonjour Hélène, je travaille avec des marques mode françaises et leurs créatrices. "
+            "Ravie d'échanger avec vous ici.", step=1, variant="invitation")
+        cur.execute("INSERT INTO linkedin_invites (account_id, brand_id, provider_id, public_identifier, note, status, "
+                    "invited_at, accepted_at) VALUES ('demo-linkedin', %s, 'ACoDEMOmaison', 'helene-maisonalbatre-demo', %s, "
+                    "'accepted', %s, %s)", [b, "Bonjour Hélène, je travaille avec des marques mode françaises et leurs "
+                                               "créatrices. Ravie d'échanger avec vous ici.", ago(6, 3), ago(4, 1)])
+        cur.execute("INSERT INTO activities (brand_id, type, body, created_at) VALUES (%s, 'sequence', %s, %s)",
+                    [b, "Invitation LinkedIn acceptée : le message LinkedIn suivant peut partir", ago(4, 1)])
+        msg(b, "outbound", 2, 5, "Merci pour la mise en relation, Hélène. Fitted sélectionne des micro-influenceuses "
+            "vérifiées pour les marques comme Maison Albâtre. Voulez-vous que je vous envoie trois profils ?\n\n"
+            "Si ce n'est pas le bon moment, dites-le-moi simplement.", step=2)
+        msg(b, "inbound", 0, 4, "Bonjour, oui avec plaisir ! Nous préparons justement la collection d'été. "
+            "Envoyez-moi les profils ici.", sentiment="positive")
+        cur.execute("INSERT INTO prospect_sequences (sequence_id, brand_id, current_step, status) VALUES (%s, %s, 2, 'replied')",
+                    [seq, b])
+        cur.execute("INSERT INTO tasks (brand_id, title, due_date) VALUES (%s, 'Répondre à Hélène Fictif (LinkedIn)', %s)",
+                    [b, today])
+    # 2. Invitation envoyée, en attente d'acceptation : l'étape message attend
+    b = brand("Atelier Ondine", "Romane", "contacted")
+    if b:
+        msg(b, "outbound", 2, 2, "Bonjour Romane, je travaille avec des marques mode françaises et leurs créatrices. "
+            "Ravie d'échanger avec vous ici.", step=1, variant="invitation")
+        cur.execute("INSERT INTO linkedin_invites (account_id, brand_id, provider_id, public_identifier, note, invited_at) "
+                    "VALUES ('demo-linkedin', %s, 'ACoDEMOatelie', 'romane-atelierondine-demo', 'Bonjour Romane…', %s)",
+                    [b, ago(2, 2)])
+        cur.execute("INSERT INTO prospect_sequences (sequence_id, brand_id, current_step, status, next_send_at, last_error) "
+                    "VALUES (%s, %s, 1, 'active', NOW() + interval '3 hours', "
+                    "'En attente de l''acceptation de l''invitation LinkedIn')", [seq, b])
+        cur.execute("INSERT INTO activities (brand_id, type, body, created_at) VALUES (%s, 'sequence', %s, %s)",
+                    [b, "Invitation LinkedIn envoyée à Romane Fictif : l'étape LinkedIn suivante attend son acceptation",
+                     ago(2, 2)])

@@ -87,6 +87,7 @@ BRAND_KEYS = [
     ("siren", "siren = %s"),
     ("meta_page_id", "meta_page_id = %s"),
     ("instagram_handle", "lower(instagram_handle) = lower(%s)"),
+    ("linkedin_url", "lower(rtrim(linkedin_url, '/')) = lower(rtrim(%s, '/'))"),   # page entreprise LinkedIn
 ]
 
 
@@ -101,12 +102,12 @@ def find_brand(data: dict) -> dict | None:
     return None
 
 
-def upsert_brand(data: dict) -> tuple[dict | None, bool]:
-    """Retourne (marque, créée ?)."""
+def upsert_brand(data: dict, existing: dict | None = None) -> tuple[dict | None, bool]:
+    """Retourne (marque, créée ?). existing : fiche déjà rapprochée par l'appelant (ex. par le nom)."""
     data = {k: v for k, v in data.items() if v not in (None, "", [])}
     if not data.get("nom"):
         return None, False
-    existing = find_brand(data)
+    existing = existing or find_brand(data)
     if existing:
         patch = {}
         manual = set(existing.get("champs_manuels") or [])     # saisi à la main : jamais remplacé
@@ -191,7 +192,7 @@ def save_message(data: dict) -> dict | None:
 # Une adresse, un domaine ou un compte Instagram qui a dit STOP (ou dont l'adresse n'existe pas)
 # n'est plus jamais contacté, même si la fiche est supprimée puis retrouvée par une recherche.
 
-SUPPRESSION_KINDS = ("email", "domain", "instagram")
+SUPPRESSION_KINDS = ("email", "domain", "instagram", "linkedin", "whatsapp")
 _EMAIL_OK = re.compile(r"^[^@\s<>]+@[a-z0-9.\-]+\.[a-z]{2,24}$")
 _DOMAIN_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,24}$")
 _HANDLE_OK = re.compile(r"^[a-z0-9_.]{1,30}$")
@@ -211,6 +212,12 @@ def normalize_suppression(kind: str, value: str | None) -> str | None:
     if kind == "instagram":
         v = re.sub(r"^(?:https?://)?(?:www\.)?instagram\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
         return v if _HANDLE_OK.match(v) else None
+    if kind == "linkedin":                       # identifiant public du profil (linkedin.com/in/<identifiant>)
+        from unipile import public_identifier
+        return public_identifier(value)
+    if kind == "whatsapp":                       # numéro au format E.164
+        from textutils import phone_e164
+        return phone_e164(value)
     return None
 
 
@@ -230,7 +237,7 @@ def _email_domains(email: str) -> list[str]:
     return list(dict.fromkeys(d for d in (host, web_domain(host)) if d))
 
 
-def find_suppression(emails=(), domains=(), handles=()) -> dict | None:
+def find_suppression(emails=(), domains=(), handles=(), linkedin=(), whatsapp=()) -> dict | None:
     """Première entrée de la liste qui concerne l'une de ces adresses, l'un de ces domaines ou comptes."""
     em = [v for v in (normalize_suppression("email", e) for e in emails) if v]
     dom = []
@@ -239,25 +246,34 @@ def find_suppression(emails=(), domains=(), handles=()) -> dict | None:
     for e in em:
         dom += _email_domains(e)
     ig = [v for v in (normalize_suppression("instagram", h) for h in handles) if v]
-    if not (em or dom or ig):
+    li = [v for v in (normalize_suppression("linkedin", x) for x in linkedin) if v]
+    wa = [v for v in (normalize_suppression("whatsapp", x) for x in whatsapp) if v]
+    if not (em or dom or ig or li or wa):
         return None
     return fetchone(
         "SELECT * FROM suppressions WHERE (kind = 'email' AND value = ANY(%s)) "
         "OR (kind = 'domain' AND value = ANY(%s)) OR (kind = 'instagram' AND value = ANY(%s)) "
-        "ORDER BY created_at LIMIT 1", [em, list(dict.fromkeys(dom)), ig])
+        "OR (kind = 'linkedin' AND value = ANY(%s)) OR (kind = 'whatsapp' AND value = ANY(%s)) "
+        "ORDER BY created_at LIMIT 1", [em, list(dict.fromkeys(dom)), ig, li, wa])
 
 
-def prospect_suppression(kind: str, p: dict, email: str | None = None) -> dict | None:
-    """Le prospect (ou l'adresse qu'on s'apprête à utiliser) est-il dans la liste d'exclusion ?"""
+def prospect_suppression(kind: str, p: dict, email: str | None = None, linkedin=(), whatsapp=()) -> dict | None:
+    """Le prospect (ou l'adresse, le profil LinkedIn, le numéro qu'on s'apprête à utiliser) est-il dans la liste d'exclusion ?"""
     domains = [p.get("domaine")] if kind == "brand" else []
-    return find_suppression(emails=[email] if email else [], domains=domains, handles=[p.get("instagram_handle")])
+    return find_suppression(emails=[email] if email else [], domains=domains, handles=[p.get("instagram_handle")],
+                            linkedin=linkedin, whatsapp=whatsapp)
 
 
-def suppress_prospect(kind: str, p: dict, reason: str, emails=(), whole: bool = True) -> int:
+def suppress_prospect(kind: str, p: dict, reason: str, emails=(), whole: bool = True, linkedin=(), whatsapp=()) -> int:
     """Met le prospect dans la liste : ses adresses, son compte Instagram et, pour une marque, son domaine
-    (whole=False : seulement les adresses données, par exemple après un rebond)."""
+    (whole=False : seulement les adresses données, par exemple après un rebond). linkedin / whatsapp : le profil ou
+    le numéro qui a demandé à ne plus être contacté (réponse reçue par LinkedIn ou WhatsApp)."""
     from textutils import is_webmail
     added = 0
+    for x in dict.fromkeys(x for x in linkedin if x):
+        added += add_suppression("linkedin", x, reason)
+    for x in dict.fromkeys(x for x in whatsapp if x):
+        added += add_suppression("whatsapp", x, reason)
     pool = list(emails)
     if whole:
         pool += [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]

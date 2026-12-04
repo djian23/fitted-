@@ -29,7 +29,8 @@ router = APIRouter()
 
 Kind = Literal["brand", "creator"]
 STATES = ["to_handle", "waiting", "scheduled", "snoozed", "done"]
-CHANNELS = ["email", "instagram_dm", "whatsapp", "form"]
+CHANNELS = ["email", "linkedin", "instagram_dm", "whatsapp", "form"]
+CHAT_CHANNELS = {"linkedin": "LinkedIn", "instagram_dm": "Instagram", "whatsapp": "WhatsApp"}   # par Unipile
 SENTIMENTS = ["positive", "neutral", "negative", "auto", "bounce", "none"]
 LLM_KEYS = ("groq_api_key", "gemini_api_key", "cloudflare_api_token", "sambanova_api_key", "nvidia_api_key",
             "zai_api_key", "openrouter_api_key")
@@ -334,7 +335,7 @@ def thread(kind: str, pid) -> list[dict]:
     out = []
     for m in fetchall(
             f"""SELECT m.id, m.type, m.direction, m.status, m.subject, m.body, m.sentiment, m.step, m.error, m.handled_at,
-                       m.reply_to, m.from_email, m.to_email, s.nom AS sequence_nom,
+                       m.reply_to, m.from_email, m.to_email, m.variant, s.nom AS sequence_nom,
                        COALESCE(m.sent_at, m.created_at) AS at, m.created_at
                 FROM messages m LEFT JOIN sequences s ON s.id = m.sequence_id WHERE m.{col} = %s""", [str(pid)]):
         parts = split_body(m["body"])
@@ -342,7 +343,7 @@ def thread(kind: str, pid) -> list[dict]:
                     "status": m["status"], "subject": m["subject"], **parts, "sentiment": m["sentiment"],
                     "step": m["step"], "step_label": step_label(m["step"]) if m["sequence_nom"] else None,
                     "sequence": m["sequence_nom"], "error": m["error"], "handled_at": m["handled_at"],
-                    "reply_to": m["reply_to"], "at": m["at"], "_order": m["created_at"]})
+                    "reply_to": m["reply_to"], "variant": m.get("variant"), "at": m["at"], "_order": m["created_at"]})
     if _exists("activities"):
         for a in fetchall(f"SELECT id, type, body, created_at AS at FROM activities WHERE {col} = %s", [str(pid)]):
             t = NOTE_TYPES.get((a["type"] or "").lower())
@@ -373,6 +374,23 @@ def _reply_target(kind: str, pid) -> dict | None:
         f"""SELECT id, subject, external_id FROM messages WHERE {col} = %s AND type = 'email'
             AND (direction = 'inbound' OR status IN ('sent', 'queued'))
             ORDER BY (direction = 'inbound') DESC, COALESCE(sent_at, created_at) DESC LIMIT 1""", [str(pid)])
+
+
+def chat_options(kind: str, pid) -> list[dict]:
+    """Fils Unipile (LinkedIn, Instagram, WhatsApp) de ce prospect dont le compte d'envoi est en état OK : on peut y
+    répondre directement. Le plus récent d'abord."""
+    if not _exists("unipile_accounts"):
+        return []
+    col = KINDS[kind]["col"]
+    rows = fetchall(
+        f"""SELECT DISTINCT ON (m.type) m.type, m.chat_id, m.account_id, a.name AS account_name,
+                   (a.paused_until IS NOT NULL AND a.paused_until > NOW()) AS paused, COALESCE(m.sent_at, m.created_at) AS at
+            FROM messages m JOIN unipile_accounts a ON a.account_id = m.account_id AND a.status = 'OK'
+            WHERE m.{col} = %s AND m.chat_id IS NOT NULL AND m.type = ANY(%s)
+            ORDER BY m.type, COALESCE(m.sent_at, m.created_at) DESC""", [str(pid), list(CHAT_CHANNELS)])
+    rows.sort(key=lambda r: r["at"], reverse=True)
+    return [{"channel": r["type"], "label": CHAT_CHANNELS[r["type"]], "chat_id": r["chat_id"], "account_id": r["account_id"],
+             "account": r["account_name"], "paused": r["paused"]} for r in rows]
 
 
 def reply_subject(subject: str | None) -> str:
@@ -418,13 +436,26 @@ def conversation(kind: Kind, pid: UUID):
         "sequences": sequences,
         "tasks": fetchall(f"SELECT id, title, due_date, link FROM tasks WHERE {col} = %s AND done_at IS NULL "
                           "ORDER BY due_date, created_at", [str(pid)]),
-        "reply": {"channel": "email" if to else None, "to": to, "reply_to": target["id"] if target else None,
-                  "subject": reply_subject(target["subject"] if target else None),
-                  "reason": None if to else "Pas d'adresse email sur cette fiche : ajoute-la pour pouvoir répondre d'ici."},
+        "reply": _reply_block(kind, pid, to, target),
         "suggested_reply": intent(conv["_in_body"], kind, conv["sentiment"]) if conv["state"] != "done" else None,
         "suggestion": _suggestion(kind, pid),
         "ai": ai_status(),
     }
+
+
+def _reply_block(kind: str, pid, to: str | None, target: dict | None) -> dict:
+    """Canal de réponse : le fil Unipile du dernier message reçu (LinkedIn, Instagram, WhatsApp) si son compte est
+    en état OK, sinon l'email. Les autres canaux possibles sont proposés dans « options »."""
+    chats = chat_options(kind, pid)
+    col = KINDS[kind]["col"]
+    last_in = fetchone(f"SELECT type FROM messages WHERE {col} = %s AND direction = 'inbound' "
+                       "ORDER BY COALESCE(sent_at, created_at) DESC LIMIT 1", [str(pid)])
+    options = chats + ([{"channel": "email", "label": "Email", "to": to}] if to else [])
+    preferred = next((o for o in chats if last_in and o["channel"] == last_in["type"]), None)
+    channel = preferred["channel"] if preferred else ("email" if to else (chats[0]["channel"] if chats else None))
+    return {"channel": channel, "to": to, "reply_to": target["id"] if target else None,
+            "subject": reply_subject(target["subject"] if target else None), "options": options,
+            "reason": None if channel else "Pas d'adresse email sur cette fiche : ajoute-la pour pouvoir répondre d'ici."}
 
 
 # ── Actions ───────────────────────────────────────────────────────────────────
@@ -433,15 +464,24 @@ class Reply(BaseModel):
     body: str = Field(min_length=1, max_length=10000)
     subject: Optional[str] = Field(None, max_length=200)
     reply_to: Optional[UUID] = None
+    channel: Optional[Literal["email", "linkedin", "instagram_dm", "whatsapp"]] = None    # absent : email
 
 
 @router.post("/{kind}/{pid}/reply", status_code=202)
 def reply(kind: Kind, pid: UUID, body: Reply):
-    """Réponse dans le même fil email, mise dans la file d'envoi (partie dans la minute)."""
+    """Réponse dans le même fil (email, ou LinkedIn / Instagram / WhatsApp par Unipile), mise dans la file d'envoi
+    (partie dans la minute)."""
     p = get_prospect(kind, pid)
     col = KINDS[kind]["col"]
+    channel = body.channel or "email"
     to = _prospect_email(kind, p)
-    if not to:
+    chat = None
+    if channel != "email":
+        chat = next((o for o in chat_options(kind, pid) if o["channel"] == channel), None)
+        if not chat:
+            raise HTTPException(400, f"Pas de fil {CHAT_CHANNELS[channel]} utilisable : le compte d'envoi n'est pas "
+                                     "connecté (Réglages → Messageries) ou aucun échange n'a encore eu lieu.")
+    elif not to:
         raise HTTPException(400, "Pas d'adresse email sur cette fiche : ajoute-la pour pouvoir répondre.")
     try:
         from routers.suppressions import prospect_exclusion
@@ -451,6 +491,14 @@ def reply(kind: Kind, pid: UUID, body: Reply):
     if ex:
         raise HTTPException(409, f"Dans la liste d'exclusion ({ex.get('reason_label') or ex.get('reason')} : {ex['value']}) : "
                                  "ce prospect ne doit plus être contacté.")
+    if chat:
+        row = execute(
+            f"INSERT INTO messages (type, direction, status, {col}, body, chat_id, account_id, variant) "
+            "VALUES (%s, 'outbound', 'queued', %s, %s, %s, %s, 'message') RETURNING id, status, type",
+            [channel, str(pid), body.body.strip(), chat["chat_id"], chat["account_id"]])
+        execute(f"UPDATE conversation_state SET snoozed_until = NULL, updated_at = NOW() WHERE {col} = %s", [str(pid)])
+        execute(f"UPDATE tasks SET done_at = NOW() WHERE {col} = %s AND done_at IS NULL AND title LIKE 'Répondre %%'", [str(pid)])
+        return row
     target = None
     if body.reply_to:
         target = fetchone(f"SELECT id, subject FROM messages WHERE id = %s AND {col} = %s AND type = 'email'",

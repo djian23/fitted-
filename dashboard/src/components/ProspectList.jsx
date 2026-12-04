@@ -298,7 +298,7 @@ export function Filters({ list, simple = false }) {
         {kind === 'brand' ? (
           <Select label="Source" value={f.source} onChange={v => set({ source: v })}>
             <option value="">Toutes les sources</option>
-            {['instagram', 'google_maps', 'meta_ads', 'registre', 'manuel'].map(s => <option key={s} value={s}>{SOURCE_LABELS[s]}</option>)}
+            {['instagram', 'google_maps', 'meta_ads', 'registre', 'linkedin', 'manuel'].map(s => <option key={s} value={s}>{SOURCE_LABELS[s]}</option>)}
           </Select>
         ) : (
           <Select label="Taille d’audience" value={f.taille} onChange={v => set({ taille: v })}>

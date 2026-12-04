@@ -20,14 +20,32 @@ export default function MessagePreview({ canal, steps, index, sample, mail }) {
   if (!step) return null
   const { vars, name, email } = sample
 
+  if (canal === 'linkedin') {
+    return (
+      <div className="space-y-2">
+        <p className="text-xs text-tx3">LinkedIn à <span className="text-tx2">{name}</span>, par le compte connecté</p>
+        <div className="ml-auto max-w-[92%] w-fit rounded-2xl rounded-br-md bg-blue/90 text-white text-sm leading-relaxed px-3.5 py-2.5 whitespace-pre-wrap break-words">
+          <DmText template={step.body} vars={vars} />
+        </div>
+        <p className="text-xs text-tx3">
+          Déjà en relation : message direct (avec « Si ce n’est pas le bon moment, {sample.kind === 'brand' ? 'dites-le-moi' : 'dis-le-moi'} simplement. »
+          au premier message s’il n’y a pas déjà une sortie polie). Sinon : invitation avec ce texte en note, et l’étape LinkedIn
+          suivante attend l’acceptation.
+        </p>
+      </div>
+    )
+  }
+
   if (canal === 'whatsapp') {
     return (
       <div className="space-y-2">
-        <p className="text-xs text-tx3">WhatsApp à <span className="text-tx2">{name}</span>, envoyé à la main</p>
+        <p className="text-xs text-tx3">WhatsApp à <span className="text-tx2">{name}</span>, {step.auto ? 'envoyé par le compte connecté' : 'envoyé à la main'}</p>
         <div className="ml-auto max-w-[92%] w-fit rounded-2xl rounded-br-md bg-green/20 text-white text-sm leading-relaxed px-3.5 py-2.5 whitespace-pre-wrap break-words">
           <DmText template={step.body} vars={vars} />
         </div>
-        <p className="text-xs text-tx3">Une tâche « À faire » ouvre WhatsApp avec ce texte : tu le relis et l’envoies depuis ton téléphone.</p>
+        <p className="text-xs text-tx3">{step.auto
+          ? 'Envoyé par le compte WhatsApp connecté si la marque a publié un numéro WhatsApp ; sinon, une tâche « À faire » comme d’habitude.'
+          : 'Une tâche « À faire » ouvre WhatsApp avec ce texte : tu le relis et l’envoies depuis ton téléphone.'}</p>
       </div>
     )
   }

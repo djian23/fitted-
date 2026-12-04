@@ -211,6 +211,12 @@ def auto_enroll() -> int:
         table, col, dom = ("brands", "brand_id", "secteur") if brand else ("creators", "creator_id", "niche")
         if seq["canal"] == "email":
             channel = "COALESCE(p.email_decideur, p.email_contact) IS NOT NULL" if brand else "p.email IS NOT NULL"
+        elif seq["canal"] == "linkedin":
+            from outreach.unipile_send import configured as unipile_ready
+            if not unipile_ready():              # LinkedIn par Unipile : rien tant qu'il n'est pas configuré
+                continue
+            own = "p.linkedin_url ILIKE '%%linkedin.com/in/%%' OR " if brand else ""
+            channel = (f"({own}EXISTS (SELECT 1 FROM contacts x WHERE x.{col} = p.id AND x.linkedin IS NOT NULL))")
         else:
             from outreach.instagram_dm import configured
             if not configured():                 # DMs désactivés tant qu'aucun compte Instagram n'est configuré
@@ -261,9 +267,9 @@ class Skip(Exception):
         self.status = status
 
 
-def excluded(kind: str, p: dict, email: str | None = None) -> str | None:
-    """Motif lisible si le prospect (ou l'adresse visée) est dans la liste d'exclusion."""
-    row = prospect_suppression(kind, p, email)
+def excluded(kind: str, p: dict, email: str | None = None, linkedin=(), whatsapp=()) -> str | None:
+    """Motif lisible si le prospect (ou l'adresse, le profil LinkedIn, le numéro visés) est dans la liste d'exclusion."""
+    row = prospect_suppression(kind, p, email, linkedin=linkedin, whatsapp=whatsapp)
     if not row:
         return None
     return f"Dans la liste d'exclusion ({SUPPRESSION_REASONS.get(row['reason'], row['reason'] or 'ajouté à la main')} : {row['value']})"
@@ -375,7 +381,7 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
                 execute("UPDATE prospect_sequences SET status = %s WHERE id = %s",
                         ["completed" if idx >= len(steps) else "stopped", ps["id"]])
                 continue
-            if steps[idx].get("canal") == "whatsapp":    # étape manuelle : une tâche (outreach/whatsapp.py), pas d'email
+            if steps[idx].get("canal") in ("whatsapp", "linkedin"):   # WhatsApp : tâche ou Unipile ; LinkedIn : Unipile
                 continue
             if not _claim(ps):                           # déjà pris par un autre passage
                 continue
@@ -461,6 +467,9 @@ def _dm_replied(ps: dict, p: dict, checker) -> bool:
 
 def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
     if dm_sender is None:                # envoi réel : seulement si un compte Instagram est configuré et pas en pause
+        from outreach import unipile_send
+        if unipile_send.configured() and unipile_send.usable("INSTAGRAM"):
+            return 0                     # compte Instagram connecté par Unipile : c'est lui qui envoie (unipile_send)
         if not igdm.configured():
             return 0
         if igdm.dm_paused():
@@ -475,7 +484,7 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
         if not p or p["status"] in CLOSED or idx >= len(steps):
             execute("UPDATE prospect_sequences SET status = 'stopped' WHERE id = %s", [ps["id"]])
             continue
-        if steps[idx].get("canal") == "whatsapp":        # étape manuelle : une tâche (outreach/whatsapp.py), pas de DM
+        if steps[idx].get("canal") in ("whatsapp", "linkedin"):   # WhatsApp : tâche ou Unipile ; LinkedIn : Unipile
             continue
         if not p.get("instagram_pk"):
             _fail(ps, "Identifiant Instagram inconnu", final=True)

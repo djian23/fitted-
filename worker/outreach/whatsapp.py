@@ -1,8 +1,10 @@
-"""Étape « WhatsApp » d'une séquence : rien n'est envoyé automatiquement.
+"""Étape « WhatsApp » d'une séquence : rien n'est envoyé automatiquement par défaut.
 
 L'API WhatsApp Business exige le consentement préalable du destinataire, et vérifier qu'un numéro est inscrit
 à WhatsApp est contraire à ses conditions. À l'échéance de l'étape, on crée donc une tâche « À faire » avec
 le lien wa.me prérempli : un humain relit le message et l'envoie depuis son téléphone, puis le note dans la fiche.
+Exception : l'étape coche « envoyer automatiquement », la marque (B2B) a publié un numéro WhatsApp et un compte
+WhatsApp est connecté par Unipile → envoi par outreach/unipile_send.py. Les créateurs restent toujours manuels.
 """
 import logging
 
@@ -45,6 +47,9 @@ def whatsapp_steps(limit: int = 100) -> int:
         if not p or p["status"] in seqs.CLOSED:
             execute("UPDATE prospect_sequences SET status = 'stopped' WHERE id = %s", [ps["id"]])
             continue
+        from outreach.unipile_send import wa_auto
+        if wa_auto(ps, steps[idx], kind, p):     # option « envoyer automatiquement » + compte WhatsApp connecté
+            continue                             # → envoyé par Unipile (outreach/unipile_send.py)
         if not seqs._claim(ps):
             continue
         why = seqs.excluded(kind, p, seqs.prospect_email(kind, p))

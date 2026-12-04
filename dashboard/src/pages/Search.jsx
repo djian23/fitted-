@@ -259,6 +259,32 @@ function MissingKey({ what }) {
   )
 }
 
+const HEADCOUNTS = [['1-10', '1 à 10'], ['11-50', '11 à 50'], ['51-200', '51 à 200'], ['201-500', '201 à 500'], ['501-1000', '501 à 1 000']]
+
+function LinkedinOptions({ effectif, setEffectif, decideurs, setDecideurs }) {
+  const toggle = (id) => setEffectif(effectif.includes(id) ? effectif.filter(x => x !== id) : [...effectif, id])
+  return (
+    <div className="card2 px-3.5 py-3 space-y-3">
+      <div className="space-y-2">
+        <p className="text-sm font-bold text-white">LinkedIn : effectif</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Effectif des entreprises">
+          {HEADCOUNTS.map(([id, label]) => <Choice key={id} active={effectif.includes(id)} onClick={() => toggle(id)}>{label}</Choice>)}
+        </div>
+        <p className="text-xs text-tx3">Aucune tranche cochée : toutes les tailles d’entreprise.</p>
+      </div>
+      <label className="flex items-start gap-3 cursor-pointer">
+        <input type="checkbox" className="mt-0.5 h-[18px] w-[18px] shrink-0 accent-blue cursor-pointer" checked={decideurs}
+          onChange={e => setDecideurs(e.target.checked)} />
+        <span className="min-w-0">
+          <span className="block text-sm text-tx">Trouver aussi leurs décideurs</span>
+          <span className="block text-xs text-tx3 leading-snug">Fondateur, CEO, marketing, communication, partenariats, influence : ajoutés comme contacts de chaque marque.</span>
+        </span>
+      </label>
+      <p className="text-xs text-tx3">Plafonds LinkedIn : environ 80 pages entreprise et 1 000 résultats de recherche par jour (2 500 avec Sales Navigator).</p>
+    </div>
+  )
+}
+
 /* ───────── Formulaire ───────── */
 function SearchForm({ settings, onCreated }) {
   const [target, setTarget]         = useState('brand')
@@ -271,6 +297,8 @@ function SearchForm({ settings, onCreated }) {
   const [fmax, setFmax]             = useState(String(SIZES[0].max))
   const [maxResults, setMaxResults] = useState('30')
   const [recurrente, setRecurrente] = useState(false)
+  const [effectif, setEffectif]     = useState([])         // source LinkedIn : tranches d'effectif
+  const [decideurs, setDecideurs]   = useState(true)       // source LinkedIn : chercher aussi les décideurs
   const [tried, setTried]           = useState(false)
   const [sending, setSending]       = useState(false)
   const [error, setError]           = useState('')
@@ -279,7 +307,8 @@ function SearchForm({ settings, onCreated }) {
   const brand = target === 'brand'
   const has = (key) => !key || settings?.integrations?.[key] !== false
   const available = SOURCES.filter(s => has(s.key)).map(s => s.id)
-  const sources = (picked ?? available).filter(id => available.includes(id))
+  // LinkedIn n'est jamais coché d'office : il consomme les quotas du compte LinkedIn connecté
+  const sources = (picked ?? available.filter(id => id !== 'linkedin')).filter(id => available.includes(id))
   const hikerMissing = !has(HIKER)
   const min = Number(fmin), max = Number(fmax), wanted = Number(maxResults)
   const size = SIZES.find(s => s.min === min && s.max === max)
@@ -312,6 +341,7 @@ function SearchForm({ settings, onCreated }) {
       const created = await api.createSearch({
         target, domaine, keywords: kw, max_results: wanted, recurrente,
         ...(brand ? { ville: ville.trim() || null, sources } : { followers_min: min, followers_max: max }),
+        ...(brand && sources.includes('linkedin') ? { options: { effectif, decideurs } } : {}),
       })
       setKeywords(kw); setDraft(''); setTried(false); setDone(true)
       onCreated(created)
@@ -383,13 +413,18 @@ function SearchForm({ settings, onCreated }) {
                         <span className={`block text-sm font-bold ${ok ? 'text-white' : 'text-tx2'}`}>{s.label}</span>
                         <span className="block text-xs text-tx3 leading-snug mt-0.5">{s.hint}</span>
                       </label>
-                      {!ok && <div className="mt-1.5"><MissingKey /></div>}
+                      {!ok && <div className="mt-1.5">{s.id === 'linkedin'
+                        ? <MissingKey what="Connecter Unipile et un compte LinkedIn" />
+                        : <MissingKey />}</div>}
                     </div>
                     {!s.key && <span className="badge bg-green/15 text-green shrink-0">Gratuit</span>}
                   </div>
                 )
               })}
             </div>
+            {sources.includes('linkedin') && (
+              <LinkedinOptions effectif={effectif} setEffectif={edit(setEffectif)} decideurs={decideurs} setDecideurs={edit(setDecideurs)} />
+            )}
             {ville.trim() && sources.includes('meta_ads') && (
               <p className="text-xs text-tx3">Meta Ad Library ne filtre pas par ville : il cherche dans toute la France.</p>
             )}

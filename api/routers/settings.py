@@ -133,6 +133,17 @@ def test_imap(email: str, password: str, host: str, port: int) -> str | None:
         return f"Serveur de réception injoignable ({host}) : {e}"
 
 
+def unipile_flags() -> dict:
+    """Messageries Unipile : configurées ? compte LinkedIn prêt (source « LinkedIn » du prospecteur) ?"""
+    from routers.unipile import get_key, linkedin_ready
+    return {"unipile": bool(get_key("unipile_dsn") and get_key("unipile_api_key")), "unipile_linkedin": linkedin_ready()}
+
+
+def unipile_alerts() -> list:
+    from routers.unipile import alerts
+    return alerts()
+
+
 @router.get("")
 def get_settings(request: Request):
     if is_demo():
@@ -166,8 +177,8 @@ def get_settings(request: Request):
         "google": {"client_id": google.get("client_id") or os.environ.get("GMAIL_CLIENT_ID", ""),
                    "has_secret": bool(google_secret.get("client_secret") or os.environ.get("GMAIL_CLIENT_SECRET")),
                    "redirect_uri": f"{api_url(request)}/oauth/google/callback"},
-        "integrations": {k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS},
-        "pauses": {"mail": pause("mail_health"), "dm": pause("dm_health")},
+        "integrations": {**{k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS}, **unipile_flags()},
+        "pauses": {"mail": pause("mail_health"), "dm": pause("dm_health"), "unipile": unipile_alerts()},
         "worker": {"online": online, "seen_at": seen, "mail": worker.get("mail", False)},
         "llm": llm_block(keys, worker_keys, worker, now),
     }

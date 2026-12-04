@@ -30,6 +30,10 @@ def create_scheduler() -> BlockingScheduler:
     s.add_job(_reply_reminders, "interval", minutes=15, id="reply_reminders")
     s.add_job(_recurring,       CronTrigger(hour=2, minute=30), id="recurring_searches")
     s.add_job(_analyse,         "interval", minutes=20, id="analyse_ia")
+    # Unipile (LinkedIn, Instagram, WhatsApp) : envois espacés au hasard, jamais à heure fixe (jitter)
+    s.add_job(_unipile_events,  "interval", seconds=15, id="unipile_events")
+    s.add_job(_unipile_poll,    "interval", minutes=10, jitter=240, id="unipile_poll")
+    s.add_job(_unipile_sends,   "interval", minutes=6,  jitter=200, id="unipile_sends")
     return s
 
 
@@ -59,8 +63,29 @@ def _score_all():
 
 def _send_sequences():
     from outreach.sequences import auto_enroll, process_sequences
+    from outreach import unipile_send
     auto_enroll()
     process_sequences()
+    unipile_send.process(budget=1)       # lancement à la main : un envoi par compte au plus, heures ouvrées seulement
+
+
+def _unipile_sends():
+    """LinkedIn, Instagram et WhatsApp par Unipile : quelques envois par compte, jours ouvrés 9 h - 18 h (Paris)."""
+    from outreach import unipile_send
+    if unipile_send.configured():
+        unipile_send.process()
+
+
+def _unipile_events():
+    """Événements reçus par le webhook Unipile (messages, invitations acceptées, état des comptes)."""
+    from outreach import unipile_inbox
+    unipile_inbox.process_events()
+
+
+def _unipile_poll():
+    """Repli du webhook : messages récents, état des comptes, relations LinkedIn de temps en temps."""
+    from outreach import unipile_inbox
+    unipile_inbox.poll()
 
 
 def _send_sequences_on_time():
@@ -97,6 +122,8 @@ def _recurring():
 def _outbox():
     from outreach.sequences import send_queued
     send_queued()
+    from outreach import unipile_send               # réponses LinkedIn / Instagram / WhatsApp écrites dans l'inbox
+    unipile_send.send_queued()
 
 
 def _contract_mails():

@@ -739,5 +739,13 @@ export const WHATSAPP_TEMPLATES = {
   brand: plain('Bonjour {prenom},\n{accroche}. Chez Fitted, nous sélectionnons pour {marque} des créateurs et créatrices {domaine} vérifiés, de 5 000 à 100 000 abonnés. Si ce n’est pas le sujet, un simple « non merci » suffit. Puis-je vous envoyer trois profils ?'),
   creator: plain('Salut {prenom} ! {accroche}. Chez Fitted, on met en relation des profils comme le tien avec des marques {domaine}. C’est gratuit et tu choisis tes collabs. Si ce n’est pas pour toi, dis-le simplement. Je t’envoie le lien ?'),
 }
+// Étape LinkedIn (Unipile) : court. Pas encore en relation → ce texte devient la note d'invitation (300 caractères,
+// 200 sans abonnement payant). Le premier message direct reçoit une sortie polie s'il n'en a pas.
+export const LINKEDIN_TEMPLATES = {
+  brand: plain('Bonjour {prenom}, je travaille avec des marques {domaine} françaises et leurs créatrices. {marque} m’a tapé dans l’œil : ravie d’échanger avec vous ici.'),
+  creator: plain('Salut {prenom} ! Je travaille avec des marques {domaine} françaises qui cherchent des profils comme le tien. Ravie d’échanger ici.'),
+}
+export const LINKEDIN_NOTE_MAX = 300
+export const LINKEDIN_NOTE_FREE = 200
 /** Message WhatsApp personnalisé pour une fiche (accroche de l'IA ou par règles, comme les séquences). */
 export const whatsappText = (kind, p) => render(WHATSAPP_TEMPLATES[kind] || '', variablesOf(kind, p))

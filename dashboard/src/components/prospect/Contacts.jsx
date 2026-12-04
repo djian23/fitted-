@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api, notifyChanged } from '../../api'
 import { fmtPhone, toE164 } from '../../lib/whatsapp'
-import { Alert, Field, Section } from '../ui'
+import { Alert, Field, Section, Spinner } from '../ui'
 import { MobileChip } from './Identite'
 import { CopyIcon, ExtLink, Icon, telUrl, webLabel, webUrl } from './outils'
 
@@ -82,7 +82,7 @@ function ContactRow({ kind, c, onEdit }) {
         {c.whatsapp && <span className="flex items-center gap-1.5"><span className="tabular-nums text-tx">{fmtPhone(c.whatsapp)}</span><span className="chip !py-0.5 !text-[11px]">WhatsApp publié</span></span>}
         {c.linkedin && <ExtLink href={webUrl(c.linkedin)}>{webLabel(c.linkedin)}</ExtLink>}
         {c.notes && <span className="text-xs text-tx2 whitespace-pre-wrap break-words">{c.notes}</span>}
-        {c.source && c.source !== 'manuel' && <span className="text-xs text-tx3">Source : {c.source === 'fiche' ? 'décideur de la fiche' : c.source}</span>}
+        {c.source && c.source !== 'manuel' && <span className="text-xs text-tx3">Source : {c.source === 'fiche' ? 'décideur de la fiche' : c.source === 'linkedin' ? 'LinkedIn' : c.source}</span>}
       </div>
       {error && <p className="text-xs text-red" role="alert">{error}</p>}
       {confirm ? (
@@ -102,6 +102,35 @@ function ContactRow({ kind, c, onEdit }) {
   )
 }
 
+/** Marque : cherche ses décideurs sur LinkedIn (compte connecté par Unipile) et les ajoute comme contacts. */
+function LinkedinFinder({ brandId }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+  async function find() {
+    setBusy(true); setMsg(null)
+    try {
+      const r = await api.linkedinDecideurs(brandId)
+      setMsg(r.added
+        ? ['success', `${r.added} décideur${r.added > 1 ? 's' : ''} LinkedIn ajouté${r.added > 1 ? 's' : ''}${r.demo ? ' (fictifs, mode démo)' : ''}.`]
+        : ['info', 'Aucun nouveau décideur trouvé sur LinkedIn (déjà connus, ou dans la liste d’exclusion).'])
+      if (r.added) notifyChanged()
+    } catch (e) {
+      setMsg(['error', e.message])
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-2">
+      <button type="button" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0 w-full sm:w-auto" onClick={find} disabled={busy}>
+        {busy ? <Spinner size={12} /> : <Icon name="user" size={13} />} Trouver les décideurs LinkedIn
+      </button>
+      <p className="text-xs text-tx3">Fondateur, CEO, marketing, communication, partenariats, influence. Le plus pertinent devient principal s’il n’y en a pas.</p>
+      {msg && <Alert tone={msg[0]}>{msg[1]}</Alert>}
+    </div>
+  )
+}
+
 /** Personnes à contacter : décideur, attachée de presse, agent… Le principal d'une marque est son décideur. */
 export function Contacts({ kind, prospectId, contacts = [] }) {
   const [editing, setEditing] = useState(null)   // 'new' | id du contact
@@ -113,6 +142,7 @@ export function Contacts({ kind, prospectId, contacts = [] }) {
         {contacts.length === 0 && editing !== 'new' && (
           <p className="text-sm text-tx3">{kind === 'brand' ? 'Aucun contact. Ajoute le décideur ou la bonne personne à qui écrire.' : 'Aucun contact en plus du créateur (agent, manager…).'}</p>
         )}
+        {kind === 'brand' && editing !== 'new' && <LinkedinFinder brandId={prospectId} />}
         {contacts.length > 0 && (
           <ul>
             {contacts.map(c => editing === c.id

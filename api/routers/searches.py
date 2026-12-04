@@ -1,3 +1,4 @@
+import json
 import re
 import unicodedata
 from typing import Literal, Optional
@@ -6,10 +7,16 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from db import execute, fetchall, fetchone
+from db import execute, fetchall, fetchone, is_demo
 
 router = APIRouter()
-SOURCES = {"instagram", "google_maps", "meta_ads", "registre"}
+SOURCES = {"instagram", "google_maps", "meta_ads", "registre", "linkedin"}
+HEADCOUNTS = {"1-10", "11-50", "51-200", "201-500", "501-1000"}     # source LinkedIn : tranches d'effectif
+
+
+class SearchOptions(BaseModel):
+    effectif: list[str] = Field(default_factory=list, max_length=5)
+    decideurs: bool = False                     # source LinkedIn : chercher aussi les décideurs des marques trouvées
 
 
 class SearchCreate(BaseModel):
@@ -22,6 +29,7 @@ class SearchCreate(BaseModel):
     followers_max: Optional[int] = Field(None, ge=0, le=50_000_000)
     max_results: int = Field(30, ge=5, le=200)
     recurrente: bool = False
+    options: Optional[SearchOptions] = None
 
 
 class SearchUpdate(BaseModel):
@@ -52,11 +60,18 @@ def create_search(body: SearchCreate):
     else:
         fmin = fmax = None
         sources = [s for s in body.sources if s in SOURCES] or ["registre"]
+    options = {}
+    if body.options and "linkedin" in sources:
+        options = {"effectif": [h for h in body.options.effectif if h in HEADCOUNTS], "decideurs": body.options.decideurs}
+    if "linkedin" in sources:
+        from routers.unipile import linkedin_ready
+        if not is_demo() and not linkedin_ready():
+            raise HTTPException(400, "Source LinkedIn : connecte d'abord Unipile et un compte LinkedIn (Réglages → Messageries)")
     return execute(
-        "INSERT INTO searches (target, domaine, keywords, ville, sources, followers_min, followers_max, max_results, recurrente) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+        "INSERT INTO searches (target, domaine, keywords, ville, sources, followers_min, followers_max, max_results, recurrente, "
+        "options) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
         [body.target, domaine, keywords, (body.ville or "").strip() or None, sources, fmin, fmax,
-         body.max_results, body.recurrente])
+         body.max_results, body.recurrente, json.dumps(options)])
 
 
 @router.post("/{search_id}/rerun", status_code=202)

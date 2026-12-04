@@ -133,6 +133,17 @@ export const api = {
   jobs:             () => req('/api/jobs'),
   triggerJob:       (job) => post(`/api/jobs/${job}`),
 
+  // Messageries (Unipile) : LinkedIn, Instagram, WhatsApp
+  unipile:            () => req('/api/unipile'),
+  saveUnipileKeys:    (data) => put('/api/unipile/keys', data),
+  deleteUnipileKeys:  () => del('/api/unipile/keys'),
+  connectUnipile:     (provider) => post('/api/unipile/connect', { provider }),
+  reconnectUnipile:   (id) => post(`/api/unipile/accounts/${encodeURIComponent(id)}/reconnect`),
+  syncUnipile:        () => post('/api/unipile/sync'),
+  saveUnipileQuotas:  (id, quotas) => put(`/api/unipile/accounts/${encodeURIComponent(id)}/quotas`, { quotas }),
+  resumeUnipile:      (id) => post(`/api/unipile/accounts/${encodeURIComponent(id)}/resume`),
+  linkedinDecideurs:  (brandId) => post(`/api/unipile/decideurs/${brandId}`),
+
   // Démo
   resetDemo:        () => post('/api/demo/reset'),
 }

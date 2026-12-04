@@ -15,12 +15,15 @@ class Step(BaseModel):
     subject: str = Field("", max_length=200)
     body: str = Field(min_length=1, max_length=10000)
     delay_days: int = Field(3, ge=0, le=60)
-    canal: Optional[Literal["whatsapp"]] = None    # étape manuelle : une tâche avec le lien wa.me prérempli, rien d'automatique
+    # whatsapp : tâche avec le lien wa.me prérempli (ou envoi Unipile si auto) ; linkedin : message ou invitation (Unipile)
+    canal: Optional[Literal["whatsapp", "linkedin"]] = None
+    auto: Optional[bool] = None                     # WhatsApp : envoyer automatiquement si un compte est connecté (marques)
+    accept_days: Optional[int] = Field(None, ge=1, le=30)   # LinkedIn : attente maximale de l'acceptation de l'invitation
 
 
 class SequenceCreate(BaseModel):
     nom: str = Field(min_length=1, max_length=120)
-    canal: Literal["email", "instagram_dm"]
+    canal: Literal["email", "instagram_dm", "linkedin"]
     target_type: Literal["brand", "creator"]
     steps: list[Step] = Field(min_length=1, max_length=8)
     auto_enroll: bool = False
@@ -44,9 +47,19 @@ class Enroll(BaseModel):
 def check(canal: str, target: str, steps: list[Step]):
     if canal == "instagram_dm" and target != "creator":
         raise HTTPException(400, "Les DMs Instagram ne sont possibles que vers les créateurs")
-    first = next((s for s in steps if s.canal != "whatsapp"), None)
+    first = next((s for s in steps if s.canal is None), None)
     if canal == "email" and first and not first.subject.strip():
         raise HTTPException(400, "Le premier email doit avoir un objet")
+    for s in steps:
+        if s.auto and s.canal != "whatsapp":
+            s.auto = None
+        if s.auto and target != "brand":
+            raise HTTPException(400, "L'envoi WhatsApp automatique est réservé aux marques : avec les créateurs, "
+                                     "l'étape WhatsApp reste manuelle")
+        if s.canal != "linkedin" and canal != "linkedin":
+            s.accept_days = None
+        if s.auto is False:
+            s.auto = None
 
 
 @router.get("")
@@ -125,7 +138,12 @@ def enroll(seq_id: UUID, body: Enroll):
         raise HTTPException(404, "Séquence introuvable")
     kind = seq["target_type"]
     k = KINDS[kind]
-    channel = k["email"] if seq["canal"] == "email" else "instagram_pk"
+    if seq["canal"] == "linkedin":                # profil LinkedIn de la fiche (marque) ou d'un de ses contacts
+        own = "t.linkedin_url, " if kind == "brand" else ""
+        channel = (f"COALESCE({own}(SELECT x.linkedin FROM contacts x WHERE x.{k['col']} = t.id AND x.linkedin IS NOT NULL "
+                   "ORDER BY x.principal DESC LIMIT 1))")
+    else:
+        channel = k["email"] if seq["canal"] == "email" else "instagram_pk"
     rows = fetchall(
         f"SELECT id, status, {channel} AS contact, "
         f"EXISTS (SELECT 1 FROM prospect_sequences ps WHERE ps.{k['col']} = t.id AND ps.sequence_id = %s) AS enrolled "

@@ -175,9 +175,11 @@ export const SOURCES = [
   { id: 'google_maps', label: 'Google Maps',           hint: 'Boutiques : site, téléphone, avis',   key: 'outscraper_api_key' },
   { id: 'meta_ads',    label: 'Meta Ad Library',       hint: 'Marques qui font de la pub',          key: 'meta_access_token' },
   { id: 'registre',    label: 'Registre des sociétés', hint: 'Gratuit : SIREN, dirigeant (sans site)', key: null },
+  // Par Unipile : clé « virtuelle » vraie quand Unipile est configuré et qu'un compte LinkedIn est connecté
+  { id: 'linkedin',    label: 'LinkedIn',              hint: 'Pages entreprise : site, secteur, effectif, et leurs décideurs', key: 'unipile_linkedin' },
 ]
 export const SOURCE_LABELS = {
-  instagram: 'Instagram', google_maps: 'Google Maps', meta_ads: 'Meta Ads', registre: 'Registre',
+  instagram: 'Instagram', google_maps: 'Google Maps', meta_ads: 'Meta Ads', registre: 'Registre', linkedin: 'LinkedIn',
   manuel: 'Manuel', instagram_createurs: 'Instagram',
 }
 

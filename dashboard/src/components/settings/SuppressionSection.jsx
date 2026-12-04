@@ -9,7 +9,11 @@ const KINDS = {
   email:     { label: 'Adresse',   plural: 'Adresses',  placeholder: 'contact@marque.fr', hint: 'Cette adresse ne recevra plus rien.' },
   domain:    { label: 'Domaine',   plural: 'Domaines',  placeholder: 'marque.fr',         hint: 'Aucune adresse de ce domaine ne sera contactée, et la marque dont c’est le site non plus.' },
   instagram: { label: 'Instagram', plural: 'Instagram', placeholder: '@compte',           hint: 'Ce compte ne recevra plus de message Instagram, et sa fiche plus d’email.' },
+  // Messageries Unipile : ajoutés par le robot (STOP sur LinkedIn ou WhatsApp) ; à la main, on colle le lien ou le numéro
+  linkedin:  { label: 'LinkedIn',  plural: 'LinkedIn',  placeholder: 'linkedin.com/in/…',  hint: 'Ce profil ne recevra plus d’invitation ni de message LinkedIn, et sa fiche plus rien.', extra: true },
+  whatsapp:  { label: 'WhatsApp',  plural: 'WhatsApp',  placeholder: '+33 6 12 34 56 78',   hint: 'Ce numéro ne recevra plus de message WhatsApp, et sa fiche plus rien.', extra: true },
 }
+const BASE = Object.entries(KINDS).filter(([, v]) => !v.extra)
 
 const REASONS = {
   stop: 'A répondu STOP', refus: 'Ne veut plus être contacté', rebond: 'Adresse inexistante',
@@ -21,6 +25,8 @@ const shown = (row) => (row.kind === 'instagram' ? `@${row.value}` : row.value)
 /** Devine le type à partir de ce qui est tapé (sans écraser un choix fait à la main). */
 function guess(value) {
   const v = value.trim().toLowerCase()
+  if (v.includes('linkedin.com/')) return 'linkedin'
+  if (/^\+?[\d\s.()-]{8,}$/.test(v)) return 'whatsapp'
   if (v.startsWith('@') || v.includes('instagram.com/')) return 'instagram'
   if (v.includes('@')) return 'email'
   if (v.includes('.')) return 'domain'
@@ -32,6 +38,8 @@ function check(kind, value) {
   if (!v) return 'Écris une adresse, un domaine ou un compte.'
   if (kind === 'email' && !/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(v)) return 'Cette adresse email n’a pas l’air complète (ex. : contact@marque.fr).'
   if (kind === 'domain' && !/^(https?:\/\/)?(www\.)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(\/.*)?$/.test(v)) return 'Écris un domaine comme marque.fr, sans espace.'
+  if (kind === 'linkedin' && !/linkedin\.com\/(in|company)\/[^/\s]+/.test(v)) return 'Colle le lien du profil, comme linkedin.com/in/prenom-nom.'
+  if (kind === 'whatsapp' && v.replace(/\D/g, '').length < 8) return 'Écris un numéro complet, comme +33 6 12 34 56 78.'
   if (kind === 'instagram' && !/^@?[a-z0-9_.]{1,30}$/.test(v.replace(/^(https?:\/\/)?(www\.)?instagram\.com\//, '').replace(/\/.*$/, ''))) return 'Écris un compte comme @marque.'
   return ''
 }
@@ -84,7 +92,7 @@ function AddForm({ onAdded }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="label">Exclure quelqu’un</span>
         <Seg value={kind} onChange={(k) => { setKind(k); setTouchedKind(true); setState(s => ({ ...s, error: '' })) }}
-             label="Type à exclure" options={Object.entries(KINDS).map(([k, v]) => [k, v.label])} />
+             label="Type à exclure" options={BASE.map(([k, v]) => [k, v.label])} />
       </div>
       <div className="flex flex-col sm:flex-row gap-2">
         <input className="input sm:flex-1" value={value} onChange={e => type(e.target.value)}
@@ -140,16 +148,17 @@ export default function SuppressionSection() {
   }
 
   const counts = res?.counts || {}
-  const all = (counts.email || 0) + (counts.domain || 0) + (counts.instagram || 0)
+  const all = Object.keys(KINDS).reduce((n, k) => n + (counts[k] || 0), 0)
   const pages = res ? Math.max(1, Math.ceil(res.total / PER_PAGE)) : 1
   const rows = res?.data || []
   const filters = [['', `Tout${all ? ` · ${all}` : ''}`],
-    ...Object.entries(KINDS).map(([k, v]) => [k, `${v.plural}${counts[k] ? ` · ${counts[k]}` : ''}`])]
+    ...Object.entries(KINDS).filter(([k, v]) => !v.extra || counts[k] || filter === k)
+      .map(([k, v]) => [k, `${v.plural}${counts[k] ? ` · ${counts[k]}` : ''}`])]
 
   return (
     <div className="space-y-5">
       <SectionHead title="Liste d’exclusion">
-        Les adresses, domaines et comptes Instagram de cette liste ne reçoivent plus jamais de message, même si une
+        Les adresses, domaines, comptes Instagram, profils LinkedIn et numéros WhatsApp de cette liste ne reçoivent plus jamais de message, même si une
         recherche les retrouve. Le robot y ajoute tout seul ceux qui répondent STOP, demandent à ne plus être contactés ou
         dont l’adresse n’existe pas.
       </SectionHead>

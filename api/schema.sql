@@ -732,3 +732,74 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conversation_creator ON conversation_state(
 CREATE INDEX IF NOT EXISTS idx_conversation_suggest ON conversation_state(updated_at) WHERE suggestion_status = 'pending';
 -- Réponse écrite depuis la boîte de réception : message auquel elle répond (même fil, In-Reply-To)
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to UUID REFERENCES messages(id) ON DELETE SET NULL;
+
+-- ── Messageries via Unipile : LinkedIn, Instagram, WhatsApp (docs/equipe/unipile.md) ───────────
+-- Comptes connectés par le lien Unipile (hosted auth) ; état lu dans sources[].status, pause posée par le robot.
+CREATE TABLE IF NOT EXISTS unipile_accounts (
+  account_id   TEXT PRIMARY KEY,
+  provider     TEXT NOT NULL,                     -- LINKEDIN | INSTAGRAM | WHATSAPP
+  name         TEXT,
+  username     TEXT,                              -- identifiant public, pseudo ou numéro
+  own_id       TEXT,                              -- identifiant du compte chez le réseau : ses propres messages sont ignorés
+  status       TEXT NOT NULL DEFAULT 'CONNECTING', -- OK | CONNECTING | CREDENTIALS | ERROR | STOPPED | PERMISSIONS | DELETED
+  premium      TEXT[] NOT NULL DEFAULT '{}',      -- LinkedIn : premium, sales_navigator, recruiter
+  quotas       JSONB NOT NULL DEFAULT '{}',       -- quotas du jour modifiés à la main (plafonnés)
+  blocked      JSONB NOT NULL DEFAULT '{}',       -- action → bloquée jusqu'à (limite du réseau atteinte)
+  connected_at TIMESTAMPTZ DEFAULT NOW(),         -- montée en charge : moitié des quotas pendant 7 jours
+  paused_until TIMESTAMPTZ,
+  pause_reason TEXT,
+  next_send_at TIMESTAMPTZ,                       -- envois espacés au hasard, jamais à heure fixe
+  updated_at   TIMESTAMPTZ DEFAULT NOW()
+);
+-- Compteurs du jour (heure de Paris) par compte : invitations, messages, profils consultés, lignes de recherche…
+CREATE TABLE IF NOT EXISTS unipile_usage (
+  day        DATE NOT NULL,
+  account_id TEXT NOT NULL,
+  action     TEXT NOT NULL,
+  n          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, account_id, action)
+);
+-- Événements reçus (webhook ou interrogation) : enregistrés tout de suite, traités par le robot. Clé unique = idempotence.
+CREATE TABLE IF NOT EXISTS unipile_events (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_key    TEXT NOT NULL UNIQUE,
+  kind         TEXT NOT NULL,                     -- message | relation | account_status
+  payload      JSONB NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'pending',   -- pending | done | ignored | failed
+  error        TEXT,
+  created_at   TIMESTAMPTZ DEFAULT NOW(),
+  processed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_unipile_events_pending ON unipile_events(created_at) WHERE status = 'pending';
+-- Invitations LinkedIn envoyées : l'étape message suivante attend leur acceptation
+CREATE TABLE IF NOT EXISTS linkedin_invites (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id        TEXT NOT NULL,
+  brand_id          UUID REFERENCES brands(id)   ON DELETE CASCADE,
+  creator_id        UUID REFERENCES creators(id) ON DELETE CASCADE,
+  provider_id       TEXT,
+  public_identifier TEXT,
+  invitation_id     TEXT,
+  note              TEXT,
+  status            TEXT NOT NULL DEFAULT 'pending',  -- pending | accepted | expired
+  invited_at        TIMESTAMPTZ DEFAULT NOW(),
+  accepted_at       TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_linkedin_invites_provider ON linkedin_invites(provider_id);
+CREATE INDEX IF NOT EXISTS idx_linkedin_invites_public   ON linkedin_invites(lower(public_identifier));
+-- Messages LinkedIn / Instagram / WhatsApp passés par Unipile : fil (chat) et compte d'envoi, pour répondre dans le même fil
+ALTER TABLE messages
+  ADD COLUMN IF NOT EXISTS chat_id    TEXT,
+  ADD COLUMN IF NOT EXISTS account_id TEXT,
+  ADD COLUMN IF NOT EXISTS variant    TEXT;       -- LinkedIn : invitation | message
+CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id) WHERE chat_id IS NOT NULL;
+-- Identifiants réseau mémorisés (évite de reconsulter un profil, limité à ~80 par jour sur LinkedIn)
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS linkedin_id TEXT;
+ALTER TABLE brands   ADD COLUMN IF NOT EXISTS linkedin_id TEXT;      -- identifiant de la page entreprise
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS instagram_msg_id TEXT; -- provider_messaging_id Instagram (Unipile)
+-- Options propres à certaines sources (LinkedIn : tranches d'effectif, recherche des décideurs)
+ALTER TABLE searches ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}';
+-- Liste d'exclusion : profils LinkedIn (identifiant public) et numéros WhatsApp (E.164) en plus
+ALTER TABLE suppressions DROP CONSTRAINT IF EXISTS suppressions_kind_check;
+ALTER TABLE suppressions ADD CONSTRAINT suppressions_kind_check
+  CHECK (kind IN ('email', 'domain', 'instagram', 'linkedin', 'whatsapp'));

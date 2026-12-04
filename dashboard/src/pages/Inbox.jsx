@@ -16,7 +16,7 @@ const STATES = [
   ['', 'Toutes'], ['to_handle', 'À traiter', 'bg-blue'], ['waiting', 'En attente'], ['scheduled', 'Relance prévue'],
   ['snoozed', 'Reportées'], ['done', 'Terminées'],
 ]
-const CHANNELS = { email: 'Email', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp', form: 'Formulaire' }
+const CHANNELS = { email: 'Email', linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp', form: 'Formulaire' }
 const KINDS = { brand: 'Marques', creator: 'Créateurs' }
 const SENTIMENTS = { positive: 'Positif', neutral: 'Neutre', negative: 'Négatif', auto: 'Automatique', bounce: 'Rejet', none: 'Sans réponse' }
 
@@ -565,6 +565,7 @@ function Bubble({ m, name, showSubject, onClassified }) {
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-tx3 mb-1.5">
           <span className="font-bold text-tx2">{out ? 'Vous' : name}</span>
           <span>{CHANNELS[m.channel] || m.channel}</span>
+          {m.variant === 'invitation' && <span className="badge bg-blue/15 text-blue-t !text-[10px]">Invitation</span>}
           {m.step_label && <span className="badge bg-white/5 text-tx2 !text-[10px]">{m.step_label}</span>}
           <time className="font-mono tabular-nums" dateTime={m.at} title={fmtDate(m.at, true)}>{time}</time>
           {st && <span className={`badge !text-[10px] ${st.cls}`}>{st.label}</span>}
@@ -591,7 +592,7 @@ function Bubble({ m, name, showSubject, onClassified }) {
         {out && m.error && (m.status === 'failed' || m.status === 'bounced') && (
           <p className="mt-2 text-xs text-red">{m.status === 'bounced' ? 'Adresse refusée' : 'L’envoi a échoué'} : {m.error}</p>
         )}
-        {!out && m.channel === 'email' && <Classify m={m} onClassified={onClassified} />}
+        {!out && m.channel !== 'form' && <Classify m={m} onClassified={onClassified} />}
       </article>
     </div>
   )
@@ -674,6 +675,10 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
   const replies = useMemo(() => quickReplies(kind, data.prospect, data.suggested_reply), [kind, data.prospect, data.suggested_reply])
   const reply = data.reply
   const lastChannel = data.conversation.last?.channel
+  const options = reply.options || []
+  const [channel, setChannel] = useState(reply.channel)
+  useEffect(() => { setChannel(reply.channel) }, [reply.channel, id])
+  const chat = options.find(o => o.channel === channel && o.channel !== 'email')
   useEffect(() => () => clearTimeout(poll.current), [])
 
   if (!reply.channel) {
@@ -699,9 +704,10 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
     if (!text.trim() || sending) return
     setSending(true); setError('')
     try {
-      await conv.reply(kind, id, { body: text, reply_to: reply.reply_to, subject: reply.subject })
+      await conv.reply(kind, id, chat ? { body: text, channel } : { body: text, reply_to: reply.reply_to, subject: reply.subject, channel: 'email' })
       setText(''); setAi({ busy: false, note: '' })
-      onSent('Réponse mise en file d’attente dans le même fil : elle part dans la minute.')
+      onSent(chat ? `Réponse mise en file d’attente dans le fil ${chat.label} : elle part dans la minute.`
+        : 'Réponse mise en file d’attente dans le même fil : elle part dans la minute.')
     } catch (e) {
       setError(e.message)
     } finally {
@@ -761,9 +767,21 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
       </div>
       {!data.ai.available && <p className="text-[11px] text-tx3">{data.ai.reason}</p>}
       {ai.note && <p className="text-[11px] text-tx2">{ai.note}</p>}
-      {lastChannel && lastChannel !== 'email' && lastChannel !== 'form' && (
+      {options.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-tx3">Répondre par</span>
+          <div className="seg !p-0.5" role="group" aria-label="Canal de la réponse">
+            {options.map(o => (
+              <button key={o.channel} type="button" aria-pressed={channel === o.channel} onClick={() => setChannel(o.channel)}
+                className="!px-2.5 !py-1 !text-xs">{o.label}</button>
+            ))}
+          </div>
+        </div>
+      )}
+      {!chat && lastChannel && lastChannel !== 'email' && lastChannel !== 'form' && (
         <p className="text-[11px] text-tx3">Le dernier échange est passé par {CHANNELS[lastChannel]} : la réponse ci-dessous part par email.</p>
       )}
+      {chat?.paused && <p className="text-[11px] text-amber">Le compte {chat.label} est en pause : la réponse partira à la reprise.</p>}
       <label htmlFor={`reply-${id}`} className="sr-only">Votre réponse</label>
       <textarea
         id={`reply-${id}`} ref={ref} rows={3} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
@@ -773,9 +791,11 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
       />
       {error && <p className="text-xs text-red">{error}</p>}
       <div className="flex items-center justify-between gap-3">
-        <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}`}>
-          {reply.subject} · à {reply.to}
-        </p>
+        {chat
+          ? <p className="text-[11px] text-tx3 min-w-0 truncate">Dans le fil {chat.label}{chat.account ? ` · depuis ${chat.account}` : ''}</p>
+          : <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}`}>
+              {reply.subject} · à {reply.to}
+            </p>}
         <button type="button" className="btn-blue btn-sm shrink-0" onClick={send} disabled={!text.trim() || sending} aria-keyshortcuts="Control+Enter">
           {sending ? <Spinner /> : <SendIcon />} Envoyer
         </button>

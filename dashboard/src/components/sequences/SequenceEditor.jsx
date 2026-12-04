@@ -5,7 +5,7 @@ import { DOMAINS, domainLabel } from '../../lib/domains'
 import DomainOptions from '../DomainOptions'
 import {
   DEFAULT_DELAY, MAX_STEPS, SAMPLE_PROFILES, countWords, dayLabel, render, sampleProspect, stepDays,
-  WHATSAPP_TEMPLATES, variableIssues, variablesFor,
+  LINKEDIN_NOTE_FREE, LINKEDIN_NOTE_MAX, LINKEDIN_TEMPLATES, WHATSAPP_TEMPLATES, variableIssues, variablesFor,
 } from '../../lib/templates'
 import { Alert, Field, Page, PageHeader, Section, Seg } from '../ui'
 import MessagePreview from './MessagePreview'
@@ -14,9 +14,14 @@ import { Choice, Icon, Toggle, plural } from './parts'
 /* ───────── Formulaire ───────── */
 let uid = 0
 const withKey = (s) => ({ subject: s.subject || '', body: s.body || '', delay_days: s.delay_days,
-  ...(s.canal === 'whatsapp' ? { canal: 'whatsapp' } : {}), _k: ++uid })
-// Étape WhatsApp : rien ne part tout seul, le robot crée une tâche « À faire » avec le lien wa.me prérempli
+  ...(s.canal === 'whatsapp' ? { canal: 'whatsapp', ...(s.auto ? { auto: true } : {}) } : {}),
+  ...(s.canal === 'linkedin' ? { canal: 'linkedin' } : {}), ...(s.accept_days ? { accept_days: s.accept_days } : {}), _k: ++uid })
+// Étape WhatsApp : par défaut rien ne part tout seul, le robot crée une tâche « À faire » avec le lien wa.me prérempli
+// (option « envoyer automatiquement » : marques avec un numéro WhatsApp publié, compte WhatsApp connecté par Unipile)
 const isWa = (s) => s?.canal === 'whatsapp'
+// Étape LinkedIn (Unipile) : canal de l'étape, ou de la séquence entière
+const isLi = (s, form) => s?.canal === 'linkedin' || (form?.canal === 'linkedin' && !s?.canal)
+const ACCEPT_DAYS = 14
 // Le premier message part dès l'inscription ; une relance attend au moins un jour (0 = 3 jours pour le worker)
 const fixDelays = (steps) => steps.map((s, i) => ({ ...s, delay_days: i === 0 ? 0 : Math.min(60, Math.max(1, parseInt(s.delay_days, 10) || DEFAULT_DELAY)) }))
 
@@ -54,9 +59,12 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
   const [tab, setTab] = useState('edit')          // mobile : écrire ou voir l'aperçu sur place
   const subjectRef = useRef(null), bodyRef = useRef(null), lastField = useRef('body')
   const wa = isWa(step)
-  const isEmail = form.canal === 'email' && !wa
+  const li = isLi(step, form)
+  const isEmail = form.canal === 'email' && !step.canal
   const first = index === 0
-  const firstEmail = isEmail && form.steps.findIndex(s => !isWa(s)) === index
+  const firstEmail = isEmail && form.steps.findIndex(s => !s.canal) === index
+  const firstLi = li && form.steps.findIndex(s => isLi(s, form)) === index
+  const chars = render(step.body, sample.vars).trim().length
   const words = countWords(render(step.body, sample.vars))
   const issues = [...variableIssues(step.body, form.target_type), ...(isEmail ? variableIssues(step.subject, form.target_type) : [])]
   if (/\{accroche\}(?![.!?…:;,])/.test(step.body)) issues.push('{accroche} n’a pas de ponctuation finale : ajoute un point juste après')
@@ -79,10 +87,11 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
   return (
     <div className="card2 p-3.5 sm:p-4 space-y-3.5" onFocusCapture={onFocus}>
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex items-center gap-2.5">
+        <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className="font-mono text-xs tabular-nums px-2 py-1 rounded-md bg-blue/15 text-blue-t shrink-0">{dayLabel(day)}</span>
-          <h3 className="text-sm font-bold text-white truncate">{first ? 'Premier message' : `Relance ${index}`}</h3>
-          {wa && <span className="badge bg-green/15 text-green shrink-0">WhatsApp · manuel</span>}
+          <h3 className="text-sm font-bold text-white truncate shrink-0 max-w-full">{first ? 'Premier message' : `Relance ${index}`}</h3>
+          {wa && <span className="badge bg-green/15 text-green shrink-0">{step.auto ? 'WhatsApp · auto' : 'WhatsApp · manuel'}</span>}
+          {li && <span className="badge bg-blue/15 text-blue-t shrink-0">LinkedIn</span>}
         </div>
         <div className="flex items-center shrink-0 -mr-1.5">
           <button type="button" className={iconBtn} onClick={() => onMove(-1)} disabled={first}
@@ -96,9 +105,33 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
 
       {wa && (
         <p className="text-xs text-tx3 -mt-1 leading-relaxed">
-          Rien n’est envoyé automatiquement : à l’échéance, une tâche « À faire » est créée avec le lien WhatsApp prérempli.
-          Sans WhatsApp publié ni mobile connu, l’étape est passée.
+          {step.auto
+            ? 'Envoyé par le compte WhatsApp connecté (Unipile) si la marque a publié un numéro WhatsApp, en jours ouvrés. Sinon, une tâche « À faire » avec le lien prérempli.'
+            : 'Rien n’est envoyé automatiquement : à l’échéance, une tâche « À faire » est créée avec le lien WhatsApp prérempli.'}
+          {' '}Sans WhatsApp publié ni mobile connu, l’étape est passée.
         </p>
+      )}
+      {wa && form.target_type === 'brand' && (
+        <label className="flex items-start gap-2.5 text-sm text-tx2 -mt-1 cursor-pointer">
+          <input type="checkbox" className="mt-0.5 h-[18px] w-[18px] shrink-0 accent-blue cursor-pointer" checked={Boolean(step.auto)}
+            onChange={e => onChange({ auto: e.target.checked })} />
+          <span className="min-w-0 leading-snug">Envoyer automatiquement si un compte WhatsApp est connecté (marques avec un numéro WhatsApp publié)</span>
+        </label>
+      )}
+      {li && (
+        <p className="text-xs text-tx3 -mt-1 leading-relaxed">
+          Envoyé par le compte LinkedIn connecté (Unipile). Déjà en relation : message direct. Sinon : invitation avec ce texte
+          en note, et l’étape LinkedIn suivante attend l’acceptation. Sans profil LinkedIn connu (fiche ou contact), l’étape est passée.
+        </p>
+      )}
+      {li && !first && (
+        <label className="flex items-center gap-2.5 text-sm text-tx2 -mt-1">
+          <input type="number" inputMode="numeric" min="1" max="30" className="input !w-[68px] shrink-0 text-center font-mono tabular-nums !py-2"
+            aria-label="Jours d’attente de l’acceptation de l’invitation" value={step.accept_days ?? ACCEPT_DAYS}
+            onChange={e => onChange({ accept_days: e.target.value })}
+            onBlur={e => onChange({ accept_days: Math.min(30, Math.max(1, parseInt(e.target.value, 10) || ACCEPT_DAYS)) })} />
+          <span className="min-w-0 leading-snug">jours au plus pour attendre l’acceptation de l’invitation, sinon l’étape est passée.</span>
+        </label>
       )}
       {first ? (
         <p className="text-xs text-tx3 -mt-1">{wa ? 'Tâche créée dès l’inscription du prospect.' : 'Part au premier créneau d’envoi après l’inscription du prospect.'}</p>
@@ -153,11 +186,18 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
               ? 'Bonjour {prenom},\n\n{accroche}. …'
               : 'Bonjour {prenom} ! {accroche}. …'}
           />
+          {firstLi && (
+            <p className={`text-xs ${chars > LINKEDIN_NOTE_FREE ? 'text-amber' : 'text-tx3'}`}>
+              Note d’invitation : <span className="font-mono tabular-nums">{chars}</span> caractère{chars > 1 ? 's' : ''} pour l’exemple ·
+              {' '}{LINKEDIN_NOTE_MAX} au plus, {LINKEDIN_NOTE_FREE} sans abonnement LinkedIn payant. Au-delà, le texte est coupé proprement.
+            </p>
+          )}
           <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-xs">
             <span className="text-tx3">Clique sur une variable pour l’insérer à l’endroit du curseur.</span>
             <span className={`font-mono tabular-nums ${(firstEmail && words > 110) || (wa && words > 60) ? 'text-amber' : 'text-tx3'}`}>
               {plural(words, 'mot')}{firstEmail && words > 110 ? ' · vise 110 mots au plus pour un premier email' : ''}
               {wa && words > 60 ? ' · moins de 60 mots sur WhatsApp' : ''}
+              {li && words > 80 ? ' · reste court sur LinkedIn (80 mots au plus)' : ''}
             </span>
           </div>
           {issues.map(text => <p key={text} className="text-xs text-amber font-mono break-words">{text}</p>)}
@@ -166,7 +206,7 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
 
       {tab === 'preview' && (
         <div className="lg:hidden">
-          <MessagePreview canal={wa ? 'whatsapp' : form.canal} steps={form.steps} index={index} sample={sample} mail={mail} />
+          <MessagePreview canal={step.canal || form.canal} steps={form.steps} index={index} sample={sample} mail={mail} />
         </div>
       )}
     </div>
@@ -198,7 +238,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
   const setStep = (i, patch) => setForm(f => ({ ...f, steps: f.steps.map((s, j) => (j === i ? { ...s, ...patch } : s)) }))
 
   function setTarget(target_type) {
-    setForm(f => ({ ...f, target_type, canal: target_type === 'brand' ? 'email' : f.canal }))
+    setForm(f => ({ ...f, target_type, canal: target_type === 'brand' && f.canal === 'instagram_dm' ? 'email' : f.canal }))
     setProfile(SAMPLE_PROFILES[target_type][0].id)
   }
   function addStep() {
@@ -207,6 +247,10 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
   }
   function addWhatsAppStep() {
     setForm(f => ({ ...f, steps: [...f.steps, withKey({ delay_days: 4, canal: 'whatsapp', body: WHATSAPP_TEMPLATES[f.target_type] })] }))
+    setFocused(form.steps.length)
+  }
+  function addLinkedInStep() {
+    setForm(f => ({ ...f, steps: [...f.steps, withKey({ delay_days: f.steps.length ? 3 : 0, canal: 'linkedin', body: LINKEDIN_TEMPLATES[f.target_type] })] }))
     setFocused(form.steps.length)
   }
   function removeStep(i) {
@@ -227,14 +271,16 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
 
   const problems = []
   if (!form.nom.trim()) problems.push('Donne un nom à la séquence')
-  const firstEmailStep = form.steps.find(s => !isWa(s))
+  const firstEmailStep = form.steps.find(s => !s.canal)
   if (isEmail && firstEmailStep && !firstEmailStep.subject.trim()) problems.push('Écris l’objet du premier email')
   form.steps.forEach((s, i) => { if (!s.body.trim()) problems.push(`Écris le message ${i === 0 ? 'de la première étape' : `de la relance ${i}`}`) })
 
   async function save() {
     setBusy(true); setError('')
-    const steps = fixDelays(form.steps).map(s => ({ subject: isEmail && !isWa(s) ? s.subject.trim() : '', body: s.body.trim(), delay_days: s.delay_days,
-                                                    ...(isWa(s) ? { canal: 'whatsapp' } : {}) }))
+    const steps = fixDelays(form.steps).map(s => ({ subject: isEmail && !s.canal ? s.subject.trim() : '', body: s.body.trim(), delay_days: s.delay_days,
+                                                    ...(isWa(s) ? { canal: 'whatsapp', ...(s.auto && isBrand ? { auto: true } : {}) } : {}),
+                                                    ...(s.canal === 'linkedin' ? { canal: 'linkedin' } : {}),
+                                                    ...(isLi(s, form) && s.accept_days ? { accept_days: Math.min(30, Math.max(1, parseInt(s.accept_days, 10) || ACCEPT_DAYS)) } : {}) }))
     const common = { nom: form.nom.trim(), steps, auto_domaine: form.auto_domaine || null, auto_score_min: form.auto_score_min }
     try {
       if (editing) {
@@ -266,7 +312,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
   }
 
   const leave = (action) => (dirty ? setLeaving(() => action) : action())
-  const contact = isEmail ? 'un email connu' : 'un compte Instagram identifié'
+  const contact = isEmail ? 'un email connu' : form.canal === 'linkedin' ? 'un profil LinkedIn connu' : 'un compte Instagram identifié'
 
   return (
     <Page width="max-w-6xl">
@@ -311,17 +357,20 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                   <Choice label="Canal" value={form.canal} onChange={canal => set({ canal })} options={[
                     ['email', 'Email', editing && !isEmail ? 'Le canal ne se change plus après la création' : ''],
                     ['instagram_dm', 'DM Instagram', isBrand ? 'Les DM Instagram ne sont possibles que vers les créateurs'
-                      : editing && isEmail ? 'Le canal ne se change plus après la création' : ''],
+                      : editing && form.canal !== 'instagram_dm' ? 'Le canal ne se change plus après la création' : ''],
+                    ['linkedin', 'LinkedIn', editing && form.canal !== 'linkedin' ? 'Le canal ne se change plus après la création' : ''],
                   ]} />
                 </div>
               </div>
               <p className="text-xs text-tx3 -mt-1">
                 {editing
                   ? 'La cible et le canal ne se changent plus après la création. Pour en changer, duplique la séquence.'
+                  : form.canal === 'linkedin'
+                    ? 'Toutes les étapes partent par le compte LinkedIn connecté (Réglages → Messageries). Tu peux aussi garder l’email et ajouter des étapes LinkedIn.'
                   : isBrand
-                    ? 'Les DM Instagram ne sont possibles que vers les créateurs : les marques sont contactées par email.'
+                    ? 'Les DM Instagram ne sont possibles que vers les créateurs : les marques sont contactées par email, LinkedIn ou WhatsApp.'
                     : isEmail ? 'Les créateurs peuvent être contactés par email ou par message privé Instagram.'
-                      : 'Les DM partent depuis le compte Instagram connecté dans Réglages, sans objet ni signature.'}
+                      : 'Les DM partent depuis le compte Instagram connecté dans Réglages (Unipile ou compte d’envoi), sans objet ni signature.'}
               </p>
               <div className="flex items-center justify-between gap-4 rounded-xl border border-white/8 bg-s2 px-3.5 py-2">
                 <div className="min-w-0">
@@ -391,8 +440,13 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                 <button type="button" className="btn-ghost" onClick={addStep} disabled={form.steps.length >= MAX_STEPS}>
                   <Icon name="plus" /> Ajouter une relance
                 </button>
+                {form.canal !== 'linkedin' && (
+                  <button type="button" className="btn-ghost" onClick={addLinkedInStep} disabled={form.steps.length >= MAX_STEPS}>
+                    <Icon name="plus" /> Étape LinkedIn
+                  </button>
+                )}
                 <button type="button" className="btn-ghost" onClick={addWhatsAppStep} disabled={form.steps.length >= MAX_STEPS}>
-                  <Icon name="plus" /> Étape WhatsApp (manuelle)
+                  <Icon name="plus" /> Étape WhatsApp
                 </button>
                 <span className="text-xs text-tx3">
                   {form.steps.length >= MAX_STEPS
@@ -450,7 +504,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
               ))}
             </div>
           </div>
-          <MessagePreview canal={isWa(form.steps[previewIndex]) ? 'whatsapp' : form.canal} steps={form.steps} index={previewIndex} sample={sample} mail={mail} />
+          <MessagePreview canal={form.steps[previewIndex]?.canal || form.canal} steps={form.steps} index={previewIndex} sample={sample} mail={mail} />
           <p className="text-xs text-tx3 leading-relaxed border-t border-white/8 pt-3">
             Prospect fictif. Les passages <mark className="bg-blue/20 text-blue-t rounded-[4px] px-1">surlignés</mark> changent pour chaque prospect.
           </p>

@@ -7,8 +7,9 @@ import MailSection from '../components/settings/MailSection'
 import ToolsSection from '../components/settings/ToolsSection'
 import AutomationsSection from '../components/settings/AutomationsSection'
 import SuppressionSection from '../components/settings/SuppressionSection'
+import MessagingSection from '../components/settings/MessagingSection'
 
-const SECTIONS = [['mail', 'Boîte mail', 'Mail'], ['outils', 'Outils de recherche', 'Outils'], ['automatisations', 'Automatisations', 'Auto'], ['exclusions', 'Liste d’exclusion', 'Exclus'], ['acces', 'Accès', 'Accès']]
+const SECTIONS = [['mail', 'Boîte mail', 'Mail'], ['messageries', 'Messageries (Unipile)', 'DM'], ['outils', 'Outils de recherche', 'Outils'], ['automatisations', 'Automatisations', 'Auto'], ['exclusions', 'Liste d’exclusion', 'Exclus'], ['acces', 'Accès', 'Accès']]
 const IDS = SECTIONS.map(s => s[0])
 
 // Retour de la connexion Google : /settings?mail=ok|refuse|expire|erreur
@@ -116,6 +117,7 @@ export default function Settings() {
       </div>
 
       <section id="mail" className={show('mail')}><MailSection settings={settings} reload={reload} /></section>
+      <section id="messageries" className={show('messageries')}><MessagingSection settings={settings} reload={reload} /></section>
       <section id="outils" className={show('outils')}><ToolsSection settings={settings} reload={reload} /></section>
       <section id="automatisations" className={show('automatisations')}><AutomationsSection settings={settings} /></section>
       <section id="exclusions" className={show('exclusions')}><SuppressionSection /></section>
@@ -151,6 +153,13 @@ function Overview({ settings }) {
           {pauses.mail.message} Les prospects ne sont pas pénalisés : les envois reprennent tout seuls.
         </Alert>
       )}
+      {(pauses.unipile || []).map(p => (
+        <Alert key={`${p.provider}-${p.name}`} tone={p.state === 'reconnect' ? 'error' : 'warn'}>
+          <b className="font-bold">{p.state === 'reconnect' ? 'Compte à reconnecter' : 'Compte en pause'}{p.name ? ` (${p.name})` : ''}.</b>{' '}
+          {p.message}{p.until ? ` Reprise ${until(p)}.` : ''}{' '}
+          <a href="#messageries" className="link" onClick={() => document.getElementById('messageries')?.scrollIntoView({ behavior: 'smooth' })}>Voir les messageries</a>
+        </Alert>
+      ))}
       {pauses.dm && (
         <Alert tone="warn">
           <b className="font-bold">Messages Instagram en pause jusqu’à {until(pauses.dm)}.</b> {pauses.dm.message}

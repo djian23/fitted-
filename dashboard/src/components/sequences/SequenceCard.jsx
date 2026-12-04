@@ -34,7 +34,11 @@ export default function SequenceCard({ seq, settings, onChanged, onEdit, onDupli
   const rate = replyRate(seq)
   const isEmail = seq.canal === 'email'
   const mailOff = isEmail && settings?.mail?.connected === false
-  const instaOff = !isEmail && settings?.integrations && !settings.integrations.instagram_username
+  const instaOff = seq.canal === 'instagram_dm' && settings?.integrations && !settings.integrations.instagram_username
+    && !settings.integrations.unipile
+  // Étapes LinkedIn (canal de la séquence ou d'une étape) : envoyées par Unipile
+  const usesLinkedin = seq.canal === 'linkedin' || steps.some(s => s.canal === 'linkedin')
+  const linkedinOff = usesLinkedin && settings?.integrations && !settings.integrations.unipile_linkedin
 
   async function setActive(active) {
     setBusy(true); setError('')
@@ -126,6 +130,12 @@ export default function SequenceCard({ seq, settings, onChanged, onEdit, onDupli
       {seq.active && instaOff && (
         <p className="text-xs text-amber">
           Compte Instagram non connecté : les DM ne partent pas. <Link to="/settings" className="underline underline-offset-2">Le connecter dans Réglages</Link>
+        </p>
+      )}
+
+      {seq.active && linkedinOff && (
+        <p className="text-xs text-amber">
+          Aucun compte LinkedIn connecté : les étapes LinkedIn attendent. <Link to="/settings#messageries" className="underline underline-offset-2">Connecter LinkedIn</Link>
         </p>
       )}
 

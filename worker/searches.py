@@ -22,7 +22,7 @@ from sources.hiker import Hiker, HikerError
 logger = logging.getLogger(__name__)
 
 SOURCE_LABELS = {"instagram": "Instagram", "google_maps": "Google Maps",
-                 "meta_ads": "Meta Ad Library", "registre": "Registre des sociétés"}
+                 "meta_ads": "Meta Ad Library", "registre": "Registre des sociétés", "linkedin": "LinkedIn"}
 
 
 def claim() -> dict | None:
@@ -97,6 +97,9 @@ def _brand_sources(search: dict, p: dict, sources: list, share: int, hiker, clie
                 s = brand_sources.from_meta_ads(client, get_key("meta_access_token"), search, p, share)
             elif source == "registre":
                 s = brand_sources.from_registre(client, search, p, share)
+            elif source == "linkedin":                  # par Unipile, compte LinkedIn connecté (Réglages → Messageries)
+                from sources.linkedin import from_linkedin
+                s = from_linkedin(search, p, share)
             else:
                 continue
         except (brand_sources.SourceError, HikerError) as e:
