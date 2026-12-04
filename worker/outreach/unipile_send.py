@@ -24,6 +24,7 @@ from calendar_fr import at_paris, is_office_time, next_business_day, next_office
 from database import execute, fetchall, fetchone, get_key, log_activity, save_message
 
 logger = logging.getLogger(__name__)
+from errorlog import ctx  # noqa: E402  (contexte du journal d'erreurs)
 
 _lock = threading.Lock()
 GAP = (20, 90)                   # secondes entre deux envois d'un même passage
@@ -99,8 +100,10 @@ def set_status(account_id: str, status: str):
 def pause_account(acc: dict, message: str, hours: float = 6):
     execute("UPDATE unipile_accounts SET paused_until = NOW() + %s * interval '1 hour', pause_reason = %s, updated_at = NOW() "
             "WHERE account_id = %s", [hours, message[:300], acc["account_id"]])
+    from errorlog import ctx
     logger.error(f"Unipile : compte {up.PROVIDER_LABEL.get(acc.get('provider'), '')} {acc.get('name') or ''} "
-                 f"en pause {hours:g} h : {message}")
+                 f"en pause {hours:g} h : {message}",
+                 extra=ctx(unipile_account=acc.get("account_id"), provider=acc.get("provider"), account_name=acc.get("name")))
 
 
 def account_failed(acc: dict, e: up.AccountError):
@@ -466,14 +469,18 @@ def _run_channel(cl, acc: dict, channel: str, sleep, budget: int) -> int:
             continue
         except up.TransientError as e:
             _postpone(ps, str(e), 30)
-            logger.warning(f"Unipile injoignable : {e}")
+            logger.warning(f"Unipile injoignable : {e}", extra=ctx(unipile_account=acc.get("account_id"), channel=channel))
             break
         except up.UnipileError as e:
             _fail(ps, f"Unipile : {e}")
-            logger.error(f"Envoi Unipile {ps['id']} : {e}")
+            logger.error(f"Envoi Unipile {ps['id']} : {e}",
+                         extra=ctx(prospect_sequence_id=ps["id"], sequence_id=ps.get("sequence_id"), prospect_kind=kind,
+                                prospect_id=p.get("id"), unipile_account=acc.get("account_id"), channel=channel))
             continue
         except Exception as e:                            # bug de notre côté : la fiche ne bloque pas la file
-            logger.exception(f"Envoi Unipile {ps['id']} en échec")
+            logger.exception(f"Envoi Unipile {ps['id']} en échec",
+                             extra=ctx(prospect_sequence_id=ps["id"], sequence_id=ps.get("sequence_id"), prospect_kind=kind,
+                                    prospect_id=p.get("id"), unipile_account=acc.get("account_id"), channel=channel))
             _fail(ps, f"Erreur inattendue : {e}")
             continue
         if outcome in ("sent", "invited"):

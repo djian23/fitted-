@@ -960,3 +960,23 @@ CREATE INDEX IF NOT EXISTS idx_mailbox_external ON mailbox(external_id);
 CREATE INDEX IF NOT EXISTS idx_mailbox_from     ON mailbox(lower(from_email));
 CREATE INDEX IF NOT EXISTS idx_mailbox_brand    ON mailbox(brand_id) WHERE brand_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_mailbox_creator  ON mailbox(creator_id) WHERE creator_id IS NOT NULL;
+-- Journal d'erreurs (page « Journal d'erreurs ») : erreurs et avertissements du robot et de l'API, une ligne par
+-- empreinte (même catégorie + même message sans chiffres ni identifiants) ; les répétitions incrémentent count.
+-- Secrets masqués avant écriture (errorlog.py). Purge : plus de 30 jours (non résolue : 90), 5 000 lignes au plus.
+CREATE TABLE IF NOT EXISTS error_log (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source      TEXT NOT NULL DEFAULT 'robot' CHECK (source IN ('robot', 'api')),
+  level       TEXT NOT NULL DEFAULT 'error' CHECK (level IN ('error', 'warning')),
+  category    TEXT NOT NULL DEFAULT 'systeme',
+  message     TEXT NOT NULL,
+  detail      TEXT,                                 -- exception et trace (tronquée)
+  context     JSONB NOT NULL DEFAULT '{}',          -- job, séquence, prospect, boîte mail, compte Unipile, route…
+  fingerprint TEXT NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 1,
+  first_seen  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_error_log_fingerprint ON error_log(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_error_log_last_seen ON error_log(last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_error_log_open ON error_log(last_seen DESC) WHERE resolved_at IS NULL;

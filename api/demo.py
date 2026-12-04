@@ -99,7 +99,8 @@ def _seeded_at() -> float | None:
             cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at' "
                         "AND to_regclass('demo.contract_mails') IS NOT NULL AND to_regclass('demo.form_hits') IS NOT NULL "
                         "AND to_regclass('demo.conversation_state') IS NOT NULL AND to_regclass('demo.unipile_accounts') IS NOT NULL "
-                        "AND to_regclass('demo.apify_usage') IS NOT NULL AND to_regclass('demo.mailbox') IS NOT NULL")
+                        "AND to_regclass('demo.apify_usage') IS NOT NULL AND to_regclass('demo.mailbox') IS NOT NULL "
+                        "AND to_regclass('demo.error_log') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
@@ -501,6 +502,7 @@ def seed(cur):
     _seed_forms(cur, brands, creators, ago)
     _seed_conversations(cur, seq_b, seq_c, ago)
     _seed_unipile(cur, ago)
+    _seed_logs(cur, brands, creators, seq_b, ago)
     import demo_mailbox; demo_mailbox.seed(cur, now)      # boîte mail : deux boîtes, une trentaine d'emails
     import demo_history                      # un an d'historique pour les vues par mois et par année
     demo_history.seed_history(cur, now)
@@ -1030,6 +1032,68 @@ def _seed_conversations(cur, seq_b, seq_c, ago):
         mail(c, "inbound", 0, 2, "Coucou ! Oui carrément, envoie-moi le lien, je suis curieuse de voir les marques.",
              channel="instagram_dm", sentiment="positive", key="creator_id")
         act(c, "status", "Statut : contacté → a répondu", 0, 2, key="creator_id")
+
+
+# ── Journal d'erreurs : entrées fictives (regroupées, résolues), une pause en cours ──────────────────────
+
+TRACE = ('Traceback (most recent call last):\n  File "/app/{file}", line {line}, in {fn}\n    {code}\n{exc}\n')
+
+
+def _seed_logs(cur, brands, creators, seq_b, ago):
+    """Une quinzaine d'erreurs et d'avertissements fictifs, et le compte Instagram (Unipile) en pause."""
+    import errorlog
+    cur.execute("UPDATE unipile_accounts SET paused_until = NOW() + interval '5 hours', pause_reason = %s "
+                "WHERE account_id = 'demo-instagram'",
+                ["Instagram demande une vérification du compte : DM en pause 6 h (simulation)."])
+    b, c = brands[4]["id"], creators[3]["id"]
+    rows = [
+        # source, niveau, catégorie, message, détail, contexte, occurrences, première fois (h), dernière fois (h), résolue
+        ("robot", "error", "email", "Envois d'emails suspendus (auth) : Identifiants refusés par le serveur d'envoi. "
+         "Avec Gmail, il faut un « mot de passe d'application ».", None,
+         {"mail_account": "equipe@fitted.example", "state": "auth", "logger": "outreach.mailer"}, 3, 30, 2, False),
+        ("robot", "warning", "email", "Envois d'emails en pause (equipe@fitted.example) : Identifiants refusés par le "
+         "serveur d'envoi.", None, {"mail_account": "equipe@fitted.example", "logger": "outreach.sequences"}, 9, 29, 1, False),
+        ("robot", "error", "dm", "Unipile : compte Instagram fitted.demo en pause 6 h : Instagram demande une vérification "
+         "du compte (simulation).", None, {"unipile_account": "demo-instagram", "provider": "INSTAGRAM",
+                                          "account_name": "fitted.demo", "logger": "outreach.unipile_send"}, 1, 1, 1, False),
+        ("api", "warning", "webhook", "Webhook Unipile refusé : en-tête secret absent ou invalide", None,
+         {"route": "/api/unipile/webhook"}, 27, 96, 0.3, False),
+        ("robot", "warning", "recherche", "HikerAPI /v2/user/by/username → 429", None,
+         {"logger": "sources.hiker", "where": "hiker._get:50"}, 12, 20, 3, False),
+        ("robot", "warning", "ia", "IA : clé Groq refusée", None, {"logger": "llm"}, 4, 26, 5, False),
+        ("robot", "error", "email", f"Envoi séquence 5f0c2a1e-0000-4000-8000-000000000042 en échec : 'ascii' codec can't "
+         "encode character '\\xe9' in position 7",
+         TRACE.format(file="outreach/mailer.py", line=212, fn="compose", code="msg['To'] = formataddr((to_name, to_email))",
+                      exc="UnicodeEncodeError: 'ascii' codec can't encode character '\\xe9' in position 7 (simulation)"),
+         {"prospect_kind": "brand", "prospect_id": str(b), "sequence_id": str(seq_b), "mail_account": "equipe@fitted.example",
+          "logger": "outreach.sequences"}, 1, 6, 6, False),
+        ("robot", "warning", "email", "Lecture IMAP interrompue après 12 message(s) : timed out", None,
+         {"logger": "outreach.mailer"}, 5, 40, 8, False),
+        ("robot", "warning", "enrichissement", "Audience Instagram des marques interrompue : HikerAPI → 404", None,
+         {"logger": "enrichment.profiles"}, 6, 50, 10, False),
+        ("robot", "warning", "recherche", "Apify clockworks~tiktok-scraper → 402 Not enough usage credit (simulation)", None,
+         {"logger": "sources.apify"}, 1, 26, 26, False),
+        ("robot", "warning", "formulaires", "Lien de formulaire non créé : formulaire introuvable ou archivé", None,
+         {"logger": "outreach.form_links"}, 1, 50, 50, False),
+        ("robot", "error", "base", "La tâche « Lecture des réponses » a planté : could not connect to server: Connection refused",
+         TRACE.format(file="database.py", line=16, fn="cursor", code="conn = psycopg2.connect(DATABASE_URL)",
+                      exc="psycopg2.OperationalError: could not connect to server: Connection refused (simulation)"),
+         {"logger": "apscheduler.executors.default"}, 2, 60, 58, True),
+        ("api", "error", "api", "Erreur serveur sur GET /api/brands/{prospect_id} : KeyError ('score')",
+         TRACE.format(file="routers/prospects.py", line=120, fn="get_prospect", code="row['score']",
+                      exc="KeyError: 'score' (simulation)"), {"route": "/api/brands/{prospect_id}", "method": "GET"}, 2, 30, 28, True),
+        ("robot", "warning", "contrats", "Email de contrat non envoyé (otp) : Aucune boîte mail connectée", None,
+         {"logger": "outreach.contract_mail"}, 1, 75, 75, True),
+        ("robot", "error", "dm", "DM @lea.mode.demo : Instagram : challenge_required", None,
+         {"prospect_kind": "creator", "prospect_id": str(c), "logger": "outreach.sequences"}, 2, 130, 120, True),
+        ("robot", "error", "systeme", "Job manuel analyse_ia en échec : Interrompu par un redémarrage du worker", None,
+         {"job": "analyse_ia", "logger": "scheduler"}, 1, 290, 290, True),
+    ]
+    for source, level, cat, msg, detail, ctx, n, first, last, resolved in rows:
+        lid = errorlog.write(cur, errorlog.make_entry(source, level, cat, msg, detail, ctx))
+        cur.execute("UPDATE error_log SET count = %s, first_seen = NOW() - %s * interval '1 hour', "
+                    "last_seen = NOW() - %s * interval '1 hour', resolved_at = CASE WHEN %s THEN NOW() - %s * interval '1 hour' END "
+                    "WHERE id = %s", [n, first, last, resolved, max(0, last - 1), lid])
 
 
 # ── Messageries Unipile (comptes et échanges fictifs, aucun appel réseau) ──────

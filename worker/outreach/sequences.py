@@ -12,6 +12,7 @@ from database import creator_label, execute, fetchall, fetchone, log_activity, s
 from domains import DOMAINS
 from outreach.mailer import MailError, compose, get_mailer, load_config
 from textutils import render
+from errorlog import ctx
 
 logger = logging.getLogger(__name__)
 
@@ -449,10 +450,10 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
                 break
             except MailError as e:                       # erreur inconnue : on repousse cette fiche, sans pénalité
                 _postpone(ps, str(e), 30)
-                logger.error(f"Envoi interrompu : {e}")
+                logger.error(f"Envoi interrompu : {e}", extra=_ctx(ps, kind, p, cfg))
                 break
             except Exception as e:                       # ex. adresse non ASCII ou retour à la ligne dans le nom :
-                logger.exception(f"Envoi séquence {ps['id']} en échec")   # compose() lève, la fiche ne doit pas bloquer la file
+                logger.exception(f"Envoi séquence {ps['id']} en échec", extra=_ctx(ps, kind, p, cfg))   # compose() lève, la fiche ne doit pas bloquer la file
                 _fail(ps, f"Erreur inattendue : {e}")
                 unexpected += 1
                 if unexpected >= 3:                      # trois d'affilée : bug de notre côté, on n'use pas toute la file
@@ -532,7 +533,7 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
             continue
         except Exception as e:
             _fail(ps, f"Instagram : {e}")
-            logger.error(f"DM {creator_label(p)} : {e}")
+            logger.error(f"DM {creator_label(p)} : {e}", extra=_ctx(ps, "creator", p))
             break
         save_message({"type": "instagram_dm", "direction": "outbound", "status": "sent", "creator_id": p["id"],
                       "sequence_id": ps["sequence_id"], "step": idx + 1, "body": redact_form_links(text),
@@ -570,7 +571,8 @@ def _process_sequences(max_emails, max_dms, pause, mailer, cfg, dm_sender, dm_re
             paused = mail_paused()
             room = min(max_emails, int(acct.get("daily_limit") or DEFAULT_DAILY_EMAILS) - mail_accounts.sent_today(acct["email"]))
             if paused:
-                logger.warning(f"Envois d'emails en pause ({acct['email']}) : {paused}")
+                logger.warning(f"Envois d'emails en pause ({acct['email']}) : {paused}",
+                               extra=ctx(mail_account=acct["email"], mail_account_id=acct.get("account_id")))
             elif room > 0:
                 sent["email"] += _send_emails(acct, room, mailer, pause)
     if cfg:
@@ -619,6 +621,12 @@ def send_queued(mailer=None, cfg=None) -> int:
         with using_account(acct):
             done += _send_queued_rows(group, acct, mailer)
     return done
+
+
+def _ctx(ps: dict, kind: str, p: dict | None, cfg: dict | None = None) -> dict:
+    """Contexte d'une erreur d'envoi pour le journal d'erreurs : inscription, séquence, prospect, boîte."""
+    return ctx(prospect_sequence_id=ps.get("id"), sequence_id=ps.get("sequence_id"), prospect_kind=kind,
+               prospect_id=(p or {}).get("id"), mail_account=(cfg or {}).get("email"))
 
 
 def _log_msg(kind: str, pid, body: str):
@@ -683,7 +691,9 @@ def _send_queued_rows(rows: list, cfg: dict | None, mailer=None) -> int:
                     suppress_prospect(kind, {}, "rebond", emails=[m["to_email"]], whole=False)
                 _log_msg(kind, m[col], f"Email non envoyé : {e}")
             except Exception as e:                                  # adresse mal formée, etc. : sans ça, ce message
-                logger.exception(f"Email en file {m['id']} en échec")  # resterait en tête de file et bloquerait les autres
+                logger.exception(f"Email en file {m['id']} en échec",   # resterait
+                                 extra=ctx(message_id=m["id"], prospect_kind=kind, prospect_id=m.get(col),
+                                           mail_account=(cfg or {}).get("email")))  # en tête de file et bloquerait les autres
                 execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s",
                         [f"Erreur inattendue : {e}"[:300], m["id"]])
                 _log_msg(kind, m[col], f"Email non envoyé : {e}")

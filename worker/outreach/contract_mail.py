@@ -51,6 +51,8 @@ def send_contract_mails(mailer=None, cfg=None) -> int:
             _close(m, "sent")
             done += 1
         except MailError as e:
-            logger.warning(f"Email de contrat non envoyé ({m['kind']}) : {e}")
+            from errorlog import ctx
+            logger.warning(f"Email de contrat non envoyé ({m['kind']}) : {e}",
+                           extra=ctx(contract_mail_id=m.get("id"), contract_id=m.get("contract_id")))
             _close(m, "failed", str(e))
     return done

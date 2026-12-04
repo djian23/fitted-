@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, auth } from '../api'
 import { Alert, Notice, Page, PageHeader, Seg, Spinner, timeAgo } from '../components/ui'
 import { SectionHead, StatePill, errText } from '../components/settings/common'
@@ -181,6 +181,7 @@ function Overview({ settings }) {
       </div>
       <p className="text-xs text-tx3">
         Le robot est le service <span className="font-mono">worker</span> sur Railway : c’est lui qui lance les recherches, envoie les emails et lit les réponses.
+        {' '}Ses erreurs et ce qu’il faut faire sont dans le <Link to="/logs" className="link">journal d’erreurs</Link>.
       </p>
     </div>
   )

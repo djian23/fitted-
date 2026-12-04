@@ -2,6 +2,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -34,7 +35,23 @@ def create_scheduler() -> BlockingScheduler:
     s.add_job(_unipile_events,  "interval", seconds=15, id="unipile_events")
     s.add_job(_unipile_poll,    "interval", minutes=10, jitter=240, id="unipile_poll")
     s.add_job(_unipile_sends,   "interval", minutes=6,  jitter=200, id="unipile_sends")
+    s.add_listener(_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
     return s
+
+
+# Dernière tâche « visible » terminée (journal d'erreurs : « dernière tâche du robot ») ; les tâches qui tournent
+# toutes les quelques secondes ne comptent pas.
+QUIET_JOBS = {"tick", "outbox", "contract_mails", "heartbeat", "unipile_events"}
+_last_job: dict | None = None
+
+
+def _job_event(event):
+    global _last_job
+    if event.job_id in QUIET_JOBS:
+        return
+    from errorlog import JOBS
+    _last_job = {"id": event.job_id, "label": JOBS.get(event.job_id, (event.job_id,))[0],
+                 "at": datetime.now(timezone.utc).isoformat(), "ok": event.exception is None}
 
 
 def _enrich_websites():
@@ -152,7 +169,30 @@ def _heartbeat():
                  ("hiker_api_key", "apify_api_token", "outscraper_api_key", "meta_access_token", "instagram_username",
                   *sorted(llm_keys))},
         "llm": llm_info,
+        "last_job": _last_job,
     }, {})
+    _error_log_upkeep()
+
+
+_purged_at = 0.0
+
+
+def _error_log_upkeep():
+    """Journal d'erreurs : réécrit ce qui attendait (base revenue) et purge une fois par heure."""
+    global _purged_at
+    import time
+    import errorlog
+    from database import cursor
+    for h in logging.getLogger().handlers:
+        if isinstance(h, errorlog.DbHandler):
+            h.drain(force=True)
+    if time.time() - _purged_at > 3600:
+        try:
+            with cursor() as cur:
+                errorlog.purge(cur)
+            _purged_at = time.time()
+        except Exception as e:
+            logger.info(f"Purge du journal d'erreurs reportée : {e}")
 
 
 MANUAL_JOBS = {
@@ -176,6 +216,7 @@ def fail_interrupted_jobs():
 
 def _tick():
     """Toutes les 10 s : lance les jobs demandés à la main, puis les recherches en attente."""
+    import errorlog
     from database import execute
     from searches import run_pending
     while True:
@@ -194,7 +235,7 @@ def _tick():
             job()
             execute("UPDATE job_requests SET status = 'done', finished_at = NOW() WHERE id = %s", [req["id"]])
         except Exception as e:
-            logger.exception(f"Job manuel {req['job']} en échec")
+            logger.exception(f"Job manuel {req['job']} en échec", extra=errorlog.ctx(job=req["job"]))
             execute("UPDATE job_requests SET status = 'failed', error = %s, finished_at = NOW() WHERE id = %s",
                     [str(e)[:500], req["id"]])
     run_pending()

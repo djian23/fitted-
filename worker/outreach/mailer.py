@@ -148,7 +148,9 @@ def set_mail_health(state: str, message: str = "", minutes: int | None = None):
     else:
         set_setting("mail_health", data, {})
     if state != "ok":
-        logger.error(f"Envois d'emails suspendus ({state}){f' [{aid}]' if aid else ''} : {message}")
+        from errorlog import ctx
+        logger.error(f"Envois d'emails suspendus ({state}){f' [{aid}]' if aid else ''} : {message}",
+                     extra=ctx(mail_account_id=aid, state=state, paused_minutes=minutes))
 
 
 def mail_paused() -> str | None:

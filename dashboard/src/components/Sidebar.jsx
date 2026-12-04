@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom'
 import { api, auth } from '../api'
 import { contractsApi } from '../lib/contracts-api'
 import { formsApi } from '../lib/forms-api'
+import { logsApi } from '../lib/logs-api'
 import { mailboxApi } from '../lib/mailbox-api'
 import Logo from './Logo'
 import { useOnChanged } from './ui'
@@ -26,13 +27,15 @@ const GROUPS = [
   ]],
   ['Configuration', [
     { to: '/settings',  label: 'Réglages',       icon: 'cog' },
+    { to: '/logs',      label: 'Journal d’erreurs', icon: 'alert', badge: 'logs_errors', tone: 'red' },   // erreurs non résolues des dernières 24 h
   ]],
 ]
 
 export default function Sidebar({ open, onClose }) {
   const [counts, setCounts] = useState({})
   const load = useCallback(() => {
-    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending, forms_hot: c.forms_hot, mail_new: c.mail_new }))).catch(() => {})
+    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending, forms_hot: c.forms_hot, mail_new: c.mail_new, logs_errors: c.logs_errors }))).catch(() => {})
+    logsApi.summary().then(s => setCounts(c => ({ ...c, logs_errors: s.unresolved_24h }))).catch(() => {})
     contractsApi.summary().then(s => setCounts(c => ({ ...c, contracts_pending: s.pending }))).catch(() => {})
     formsApi.alerts().then(s => setCounts(c => ({ ...c, forms_hot: s.count }))).catch(() => {})
     mailboxApi.summary().then(s => setCounts(c => ({ ...c, mail_new: s.unread_nouveau }))).catch(() => {})
@@ -43,6 +46,10 @@ export default function Sidebar({ open, onClose }) {
     return () => clearInterval(t)
   }, [load])
   useOnChanged(load)
+  useEffect(() => {                       // le journal d'erreurs prévient quand une erreur est marquée résolue
+    window.addEventListener('fitted:logs', load)
+    return () => window.removeEventListener('fitted:logs', load)
+  }, [load])
 
   return (
     <aside
@@ -75,7 +82,7 @@ export default function Sidebar({ open, onClose }) {
   )
 }
 
-function SideLink({ to, label, icon, count, onClick }) {
+function SideLink({ to, label, icon, count, tone, onClick }) {
   return (
     <NavLink
       to={to} end={to === '/'} onClick={onClick}
@@ -87,7 +94,8 @@ function SideLink({ to, label, icon, count, onClick }) {
         <>
           <Icon name={icon} className={isActive ? 'text-blue-l' : 'text-tx3'} />
           <span className="flex-1">{label}</span>
-          {count > 0 && <span className="font-mono text-[11px] px-1.5 min-w-[20px] text-center rounded-full bg-blue text-white tabular-nums">{count}</span>}
+          {count > 0 && <span className={`font-mono text-[11px] px-1.5 min-w-[20px] text-center rounded-full text-white tabular-nums ${tone === 'red' ? 'bg-red' : 'bg-blue'}`}
+            aria-label={tone === 'red' ? `${count} erreur${count > 1 ? 's' : ''} non résolue${count > 1 ? 's' : ''} sur 24 h` : undefined}>{count}</span>}
         </>
       )}
     </NavLink>
@@ -105,6 +113,7 @@ const PATHS = {
   list:   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>,
   doc:    <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></>,
   form:   <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></>,
+  alert:  <><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></>,
   cog:    <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></>,
 }
 function Icon({ name, className }) {

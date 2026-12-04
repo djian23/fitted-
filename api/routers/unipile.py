@@ -399,14 +399,22 @@ def store_event(ev: dict, payload: dict | None = None) -> bool:
     return bool(row)
 
 
+def _refused(message: str, route: str = "/api/unipile/webhook"):
+    """Appel refusé : avertissement dans le journal d'erreurs (les répétitions s'additionnent sur une seule ligne)."""
+    from routers.logs import record
+    record("warning", "webhook", message, context={"route": route})
+
+
 @public_router.post("/api/unipile/webhook")
 async def webhook(request: Request):
     """Appelé par Unipile. En-tête secret obligatoire ; on enregistre et on répond tout de suite (< 30 s)."""
     if not _secret_ok(request.headers.get(HEADER)):
+        _refused("Webhook Unipile refusé : en-tête secret absent ou invalide")
         raise HTTPException(401, "En-tête secret absent ou invalide")
     try:
         payload = json.loads(await request.body() or b"{}")
     except ValueError:
+        _refused("Webhook Unipile : corps illisible (JSON attendu)")
         raise HTTPException(400, "Corps JSON attendu")
     ev = up.parse_webhook(payload)
     if not ev:
@@ -418,6 +426,7 @@ async def webhook(request: Request):
 async def notify(request: Request, secret: str = ""):
     """Fin de connexion d'un compte (notify_url du lien hébergé) : {status, account_id, name}."""
     if not _secret_ok(secret):
+        _refused("Retour de connexion Unipile refusé : secret absent ou invalide", "/api/unipile/notify")
         raise HTTPException(401, "Secret absent ou invalide")
     try:
         payload = json.loads(await request.body() or b"{}") if request.method == "POST" else dict(request.query_params)

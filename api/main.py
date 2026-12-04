@@ -18,6 +18,7 @@ from routers import form_public, forms
 from routers import conversations
 from routers import mailbox
 from routers import unipile as unipile_router
+from routers import logs
 
 app = FastAPI(title="Fitted CRM API", version="2.0.0")
 
@@ -28,6 +29,9 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
 )
+# Exceptions non gérées → journal d'erreurs, puis relancées (réponse 500 inchangée). Sous DemoSwitch : une erreur en
+# mode démo va dans le journal de la démo.
+app.add_middleware(logs.ErrorCapture)
 
 
 class DemoSwitch:
@@ -97,7 +101,7 @@ for prefix, router in [
     ("searches", searches.router), ("sequences", sequences.router), ("messages", messages.router),
     ("tasks", tasks.router), ("matching", matching.router), ("settings", settings.router), ("jobs", jobs.router),
     ("demo", demo.router), ("contracts", contracts.router), ("suppressions", suppressions.router),
-    ("contacts", contacts.router), ("forms", forms.router),
+    ("contacts", contacts.router), ("forms", forms.router), ("logs", logs.router),
 ]:
     app.include_router(router, prefix=f"/api/{prefix}", tags=[prefix], dependencies=admin)
 app.include_router(conversations.router, prefix="/api/conversations", tags=["conversations"], dependencies=admin)

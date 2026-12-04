@@ -161,7 +161,9 @@ def run_pending() -> int:
         except (HikerError, ApifyError, ValueError, brand_sources.SourceError) as e:
             _finish(search["id"], {"checked": 0, "found": 0, "new": 0}, {}, str(e))
         except Exception as e:
-            logger.exception("Recherche en échec")
+            from errorlog import ctx
+            logger.exception("Recherche en échec", extra=ctx(search_id=search["id"], target=search.get("target"),
+                                                            domaine=search.get("domaine")))
             execute("UPDATE searches SET status = 'failed', error = %s, finished_at = NOW() WHERE id = %s",
                     [f"Erreur inattendue : {e}"[:500], search["id"]])
         done += 1

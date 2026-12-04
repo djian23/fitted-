@@ -22,6 +22,7 @@ from database import creator_label, execute, fetchall, fetchone, get_setting, lo
 from outreach import unipile_send as us
 
 logger = logging.getLogger(__name__)
+from errorlog import ctx  # noqa: E402  (contexte du journal d'erreurs)
 LABEL = {"linkedin": "LinkedIn", "instagram_dm": "DM Instagram", "whatsapp": "WhatsApp"}
 POLL_MARGIN = timedelta(minutes=15)       # on relit un peu avant le dernier passage : rien ne passe entre deux
 RELATIONS_EVERY = (3 * 3600, 7 * 3600)    # relations LinkedIn : 3 à 7 h entre deux lectures (heures au hasard)
@@ -51,7 +52,8 @@ def process_events(limit: int = 50) -> int:
         try:
             status, why = handle(payload)
         except Exception as e:
-            logger.exception(f"Événement Unipile {ev['event_key']} non traité")
+            logger.exception(f"Événement Unipile {ev['event_key']} non traité",
+                             extra=ctx(unipile_event=ev["id"], event_kind=ev.get("kind")))
             execute("UPDATE unipile_events SET status = 'failed', error = %s, processed_at = NOW() WHERE id = %s",
                     [str(e)[:300], ev["id"]])
             continue
@@ -304,7 +306,7 @@ def refresh_account(cl, account_id: str) -> dict | None:
     try:
         info = up.account_info(cl.get_account(account_id))
     except up.UnipileError as e:
-        logger.warning(f"Compte Unipile {account_id} : {e}")
+        logger.warning(f"Compte Unipile {account_id} : {e}", extra=ctx(unipile_account=account_id))
         return None
     row = us.upsert_account(info)
     if row:

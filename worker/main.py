@@ -12,8 +12,24 @@ logger = logging.getLogger("fitted-worker")
 
 from scheduler import create_scheduler, fail_interrupted_jobs
 
+
+def install_error_log() -> logging.Handler | None:
+    """Erreurs et avertissements du robot → table error_log (page « Journal d'erreurs » du CRM)."""
+    try:
+        import psycopg2
+        import errorlog
+        from config import DATABASE_URL
+        handler = errorlog.DbHandler(lambda: psycopg2.connect(DATABASE_URL, connect_timeout=5))
+        logging.getLogger().addHandler(handler)
+        return handler
+    except Exception as e:                       # le journal ne doit jamais empêcher le robot de démarrer
+        logger.info(f"Journal d'erreurs indisponible : {e}")
+        return None
+
+
 def main():
     logger.info("Fitted Worker démarrage")
+    install_error_log()
     try:
         fail_interrupted_jobs()
     except Exception as e:
