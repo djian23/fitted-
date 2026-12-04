@@ -1,0 +1,155 @@
+"""Liste d'exclusion permanente : adresses, domaines et comptes Instagram à ne plus jamais contacter.
+Alimentée automatiquement par le robot (STOP, refus, rebond définitif) et par la suppression d'une fiche ;
+consultable et modifiable à la main depuis Réglages."""
+import re
+from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from db import count, execute, fetchall, fetchone
+
+router = APIRouter()
+
+KINDS = ("email", "domain", "instagram")
+REASONS = ("stop", "refus", "rebond", "suppression", "manuel", "parti")
+_EMAIL_OK = re.compile(r"^[^@\s<>]+@[a-z0-9.\-]+\.[a-z]{2,24}$")
+_DOMAIN_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,24}$")
+_HANDLE_OK = re.compile(r"^[a-z0-9_.]{1,30}$")
+WEBMAIL = {"gmail.com", "googlemail.com", "hotmail.com", "hotmail.fr", "outlook.com", "outlook.fr", "live.com", "live.fr",
+           "msn.com", "yahoo.com", "yahoo.fr", "icloud.com", "me.com", "mac.com", "orange.fr", "wanadoo.fr", "free.fr",
+           "sfr.fr", "neuf.fr", "laposte.net", "bbox.fr", "aol.com", "gmx.fr", "gmx.com", "protonmail.com", "proton.me"}
+
+
+def normalize(kind: str, value: str | None) -> str | None:
+    """Même règle que le robot (worker/database.py) : minuscules, sans mailto:, www. ni @."""
+    v = (value or "").strip().lower()
+    if kind == "email":
+        v = re.sub(r"^mailto:", "", v).split("?")[0].strip("<> ")
+        return v if _EMAIL_OK.match(v) else None
+    if kind == "domain":
+        v = v.split("@")[-1]
+        v = re.sub(r"^[a-z]+://", "", v).split("/")[0].split(":")[0].strip(".")
+        v = re.sub(r"^www\.", "", v)
+        return v if _DOMAIN_OK.match(v) else None
+    if kind == "instagram":
+        v = re.sub(r"^(?:https?://)?(?:www\.)?instagram\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
+        return v if _HANDLE_OK.match(v) else None
+    return None
+
+
+def guess_kind(value: str) -> str:
+    v = value.strip().lower()
+    if v.startswith("@") or "instagram.com/" in v:
+        return "instagram"
+    if "@" in v:
+        return "email"
+    return "domain"
+
+
+def add(kind: str, value: str | None, reason: str) -> bool:
+    v = normalize(kind, value)
+    if not v:
+        return False
+    return execute("INSERT INTO suppressions (kind, value, reason) VALUES (%s, %s, %s) "
+                   "ON CONFLICT (kind, value) DO NOTHING RETURNING id", [kind, v, reason]) is not None
+
+
+def suppress_prospect(kind: str, p: dict, reason: str = "suppression") -> int:
+    """Toutes les coordonnées d'une fiche : adresses, compte Instagram et, pour une marque, son domaine."""
+    emails = [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]
+    added = sum(add("email", e, reason) for e in dict.fromkeys(e for e in emails if e))
+    added += add("instagram", p.get("instagram_handle"), reason)
+    dom = p.get("domaine") if kind == "brand" else None
+    if dom and dom.lower() not in WEBMAIL:
+        added += add("domain", dom, reason)
+    return added
+
+
+class NewSuppression(BaseModel):
+    value: str = Field(min_length=2, max_length=200)
+    kind: Optional[str] = None                     # email | domain | instagram ; deviné si absent
+    reason: str = "manuel"
+
+
+@router.get("")
+def list_suppressions(search: Optional[str] = Query(None), kind: Optional[str] = Query(None),
+                      limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    cond, params = ["TRUE"], []
+    if kind:
+        if kind not in KINDS:
+            raise HTTPException(400, "Type inconnu : email, domain ou instagram")
+        cond.append("kind = %s"); params.append(kind)
+    if search and search.strip():
+        cond.append("value ILIKE %s"); params.append(f"%{search.strip().lower().lstrip('@')}%")
+    w = " AND ".join(cond)
+    rows = fetchall(f"SELECT * FROM suppressions WHERE {w} ORDER BY created_at DESC, value LIMIT %s OFFSET %s",
+                    params + [limit, offset])
+    counts = {r["kind"]: r["n"] for r in fetchall("SELECT kind, COUNT(*) AS n FROM suppressions GROUP BY 1")}
+    return {"data": rows, "total": count(f"SELECT COUNT(*) FROM suppressions WHERE {w}", params),
+            "counts": {k: counts.get(k, 0) for k in KINDS}}
+
+
+@router.get("/check")
+def check(value: str = Query(..., min_length=2)):
+    """Cette adresse / ce domaine / ce compte est-il exclu ? (domaine de l'adresse compris)"""
+    kind = guess_kind(value)
+    v = normalize(kind, value)
+    if not v:
+        return {"excluded": False, "match": None}
+    pairs = [(kind, v)]
+    if kind == "email":
+        pairs.append(("domain", v.split("@")[1]))
+    for k, x in pairs:
+        row = fetchone("SELECT * FROM suppressions WHERE kind = %s AND value = %s", [k, x])
+        if row:
+            return {"excluded": True, "match": row}
+    return {"excluded": False, "match": None}
+
+
+@router.post("", status_code=201)
+def create(body: NewSuppression):
+    kind = body.kind or guess_kind(body.value)
+    if kind not in KINDS:
+        raise HTTPException(400, "Type inconnu : email, domain ou instagram")
+    if body.reason not in REASONS:
+        raise HTTPException(400, "Motif inconnu")
+    v = normalize(kind, body.value)
+    if not v:
+        raise HTTPException(400, {"email": "Adresse email invalide", "domain": "Domaine invalide (ex. : marque.fr)",
+                                  "instagram": "Compte Instagram invalide"}[kind])
+    if kind == "domain" and v in WEBMAIL:
+        raise HTTPException(400, f"{v} est une messagerie grand public : exclure ce domaine bloquerait des milliers "
+                                 "d'adresses. Ajoute plutôt l'adresse complète.")
+    row = execute("INSERT INTO suppressions (kind, value, reason) VALUES (%s, %s, %s) "
+                  "ON CONFLICT (kind, value) DO NOTHING RETURNING *", [kind, v, body.reason])
+    if not row:
+        raise HTTPException(409, "Déjà dans la liste d'exclusion")
+    # Les relances en cours vers ce contact s'arrêtent tout de suite
+    stopped = _stop_sequences(kind, v)
+    return {**row, "stopped": stopped}
+
+
+def _stop_sequences(kind: str, v: str) -> int:
+    if kind == "email":
+        b, c = ("lower(b.email_contact) = %s OR lower(b.email_decideur) = %s", [v, v]), ("lower(c.email) = %s", [v])
+    elif kind == "domain":
+        b = ("lower(b.domaine) = %s OR split_part(lower(COALESCE(b.email_decideur, b.email_contact)), '@', 2) = %s", [v, v])
+        c = ("split_part(lower(c.email), '@', 2) = %s", [v])
+    else:
+        b, c = ("lower(b.instagram_handle) = %s", [v]), ("lower(c.instagram_handle) = %s", [v])
+    n = 0
+    for col, table, alias, (cond, params) in (("brand_id", "brands", "b", b), ("creator_id", "creators", "c", c)):
+        row = execute(
+            f"WITH s AS (UPDATE prospect_sequences ps SET status = 'stopped', last_error = 'Dans la liste d''exclusion' "
+            f"FROM {table} {alias} WHERE ps.{col} = {alias}.id AND ps.status = 'active' AND ({cond}) RETURNING 1) "
+            "SELECT COUNT(*) AS n FROM s", params)
+        n += row["n"] if row else 0
+    return n
+
+
+@router.delete("/{sid}", status_code=204)
+def remove(sid: UUID):
+    if not execute("DELETE FROM suppressions WHERE id = %s RETURNING id", [str(sid)]):
+        raise HTTPException(404, "Entrée introuvable")

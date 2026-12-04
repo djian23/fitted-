@@ -19,6 +19,7 @@ OPTOUT = [
     r"ne (?:plus|pas) (?:me |nous )?(?:recevoir|contacter|recontacter|[ée]crire|solliciter|d[ée]marcher|relancer|envoyer)",
     r"ne (?:m|nous)['\s]?(?:[ée]crivez|contactez|sollicitez|relancez|envoyez)(?: \w+)? plus",
     r"retir(?:er|ez)[- ](?:moi|nous|mon adresse|notre adresse|mes coordonn|nos coordonn)",
+    r"(?:me|nous) retirer de", r"retir\w* (?:de|des) (?:votre|vos) (?:liste|fichier|base|envois)",
     r"supprim(?:er|ez) (?:mon|notre|mes|nos) (?:adresse|coordonn|donn|e-?mail|mail|contact)",
     r"cess(?:er|ez) (?:de (?:me|nous) |vos (?:envois|messages|mails|e-?mails|relances|sollicitations))",
     r"\bspam\b", r"laissez[- ](?:moi|nous) tranquille", r"plus de (?:mails?|e-?mails?|messages?|relances?)",
@@ -85,6 +86,9 @@ HEADER_FROM = re.compile(r"^\*?(?:de|from)\s*:\*?\s*\S", re.I)
 HEADER_NEXT = re.compile(r"^\*?(?:envoy[ée]|sent|date|objet|subject|[àa]|to|cc)\s*:\*?", re.I)
 
 
+FOOTER_VERB = re.compile(r"r[ée]pond(?:ez|s|re)|reply|[ée]cri(?:vez|s|re)|envoy(?:ez|er)|tape[zr]?|indiquez", re.I)
+
+
 def _norm(text: str) -> str:
     return (text or "").replace("\r", "").replace("’", "'").replace("\xa0", " ")
 
@@ -109,30 +113,43 @@ def _words(s: str) -> set[str]:
     return set(re.findall(r"[a-zà-ÿ]{3,}", s.lower()))
 
 
-def own_footer() -> str:
-    """La mention de désinscription en vigueur (lue à chaque fois : elle peut changer)."""
+def own_footers() -> list[str]:
+    """Nos mentions de désinscription en vigueur (vouvoiement, tutoiement…), lues à chaque fois :
+    la formule peut changer. Tout texte OPT_OUT* de sequences.py est pris en compte."""
     try:
         from outreach import sequences
-        return str(getattr(sequences, "OPT_OUT", "") or "")
     except Exception:
-        return ""
+        return []
+    out = [v for k, v in vars(sequences).items() if k.startswith("OPT_OUT") and isinstance(v, str) and v.strip()]
+    for kind in ("brand", "creator"):
+        try:
+            out += [line for line in sequences.footer(kind).split("\n") if line.strip()]
+        except Exception:
+            pass
+    return list(dict.fromkeys(out))
 
 
 def strip_own(text: str, signature: str = "") -> str:
-    """Retire notre pied de message (mention STOP, signature) s'il est resté dans la réponse."""
-    footer = own_footer()
+    """Retire notre pied de message (mention STOP, origine des coordonnées, signature) s'il est resté dans la réponse."""
+    footers = own_footers()
     t = _norm(text)
-    for chunk in [footer, signature, *re.split(r"(?<=[.!?])\s+", footer)]:
-        words = chunk.split()
+    for chunk in [*footers, signature, *(x for f in footers for x in re.split(r"(?<=[.!?])\s+", f))]:
+        words = (chunk or "").split()
         if len(words) >= 3:
             t = re.sub(r"\s+".join(map(re.escape, words)), " ", t, flags=re.I)
-    ref = _words(footer)
+    refs = [_words(f) for f in footers if STOP_WORD.search(f)]
     sig = {l.strip().lower() for l in (signature or "").split("\n") if len(l.strip()) > 2}
 
-    def like_footer(seg: str) -> bool:
+    def like_footer(seg: str, ratio: float = 0.5) -> bool:
+        """Ressemble à notre mention STOP (même reformulée ou coupée), sans être une phrase du prospect."""
         w = _words(seg)
-        common = w & ref
-        return bool(ref) and STOP_WORD.search(seg) is not None and len(common) >= 3 and len(common) / len(w) >= 0.6
+        if not w or STOP_WORD.search(seg) is None or not FOOTER_VERB.search(seg):
+            return False                       # « répondez STOP » : un prospect ne se dit pas ça à lui-même
+        return any(len(w & ref) >= 3 and len(w & ref) / len(w) >= ratio for ref in refs)
+
+    def fragment(seg: str) -> bool:
+        w = _words(seg)
+        return len(w) >= 3 and any(len(w & ref) / len(w) >= 0.8 for ref in refs)
 
     lines, out, i = t.split("\n"), [], 0
     while i < len(lines):
@@ -140,10 +157,8 @@ def strip_own(text: str, signature: str = "") -> str:
         if line.strip().lower() in sig or like_footer(line):
             i += 1
             continue
-        w = _words(line)
-        if (i + 1 < len(lines) and len(w) >= 3 and len(w & ref) / len(w) >= 0.8
-                and like_footer(line + " " + lines[i + 1])):                     # mention coupée sur deux lignes
-            i += 2
+        if i + 1 < len(lines) and fragment(line) and like_footer(line + " " + lines[i + 1]):
+            i += 2                                                               # mention coupée sur deux lignes
             continue
         out.append(line)
         i += 1

@@ -201,8 +201,13 @@ def make_router(kind: str) -> APIRouter:
         return get_prospect(kind, pid)
 
     @router.delete("/{pid}", status_code=204)
-    def delete(pid: UUID):
-        get_prospect(kind, pid)
+    def delete(pid: UUID, exclude: bool = Query(False)):
+        """exclude=true : le contact ne sera plus jamais recontacté, même s'il est retrouvé par une recherche
+        (adresses, compte Instagram et, pour une marque, son site vont dans la liste d'exclusion)."""
+        p = get_prospect(kind, pid)
+        if exclude:
+            from routers.suppressions import suppress_prospect
+            suppress_prospect(kind, p, "suppression")
         execute(f"DELETE FROM prospect_sequences WHERE {col} = %s", [str(pid)])
         execute(f"DELETE FROM messages WHERE {col} = %s", [str(pid)])
         execute(f"DELETE FROM {table} WHERE id = %s", [str(pid)])

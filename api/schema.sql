@@ -454,3 +454,117 @@ ALTER TABLE brands
   ADD COLUMN IF NOT EXISTS signature_prevue DATE,
   ADD COLUMN IF NOT EXISTS motif_perte      TEXT;
 ALTER TABLE creators ADD COLUMN IF NOT EXISTS motif_perte TEXT;
+
+-- ── Contrats et signature électronique simple (eIDAS, art. 1366-1367 du Code civil) ──
+-- Le dossier de preuve : document figé et son empreinte SHA-256, code à usage unique envoyé par email,
+-- horodatage serveur, adresse IP, navigateur, nom saisi, signature dessinée, consentement, journal.
+CREATE TABLE IF NOT EXISTS contract_templates (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug        TEXT UNIQUE,                       -- modèles fournis par défaut ; NULL pour un modèle créé à la main
+  kind        TEXT NOT NULL DEFAULT 'marque',    -- marque | tripartite | createur
+  titre       TEXT NOT NULL,
+  description TEXT,
+  body        TEXT NOT NULL,                     -- markdown simple avec variables {{marque.nom}}
+  signers     TEXT[] NOT NULL DEFAULT '{fitted,marque}',
+  active      BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS contracts (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  template_id  UUID REFERENCES contract_templates(id) ON DELETE SET NULL,
+  kind         TEXT NOT NULL DEFAULT 'marque',
+  brand_id     UUID REFERENCES brands(id)   ON DELETE SET NULL,
+  creator_id   UUID REFERENCES creators(id) ON DELETE SET NULL,
+  match_id     UUID REFERENCES matches(id)  ON DELETE SET NULL,
+  titre        TEXT NOT NULL,
+  body         TEXT NOT NULL,                    -- brouillon : avec variables ; envoyé : texte figé
+  variables    JSONB NOT NULL DEFAULT '{}',
+  parties      JSONB NOT NULL DEFAULT '[]',      -- signataires prévus (rôle, nom, email) tant que c'est un brouillon
+  sha256       TEXT,                             -- empreinte du texte figé à l'envoi
+  status       TEXT NOT NULL DEFAULT 'draft'
+               CHECK (status IN ('draft', 'sent', 'signed', 'declined', 'cancelled', 'expired')),
+  cancel_reason TEXT,
+  created_at   TIMESTAMPTZ DEFAULT NOW(),
+  updated_at   TIMESTAMPTZ DEFAULT NOW(),
+  sent_at      TIMESTAMPTZ,
+  signed_at    TIMESTAMPTZ,
+  declined_at  TIMESTAMPTZ,
+  cancelled_at TIMESTAMPTZ,
+  expires_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_contracts_status  ON contracts(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_contracts_brand   ON contracts(brand_id);
+CREATE INDEX IF NOT EXISTS idx_contracts_creator ON contracts(creator_id);
+
+CREATE TABLE IF NOT EXISTS contract_signers (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  contract_id     UUID NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  role            TEXT NOT NULL CHECK (role IN ('fitted', 'marque', 'createur')),
+  ordre           INTEGER NOT NULL DEFAULT 0,
+  nom             TEXT NOT NULL,
+  email           TEXT NOT NULL,
+  token_hash      TEXT UNIQUE,                   -- SHA-256 du lien personnel (le lien n'est jamais stocké)
+  doc_token_hash  TEXT UNIQUE,                   -- SHA-256 du lien envoyé avec le document final
+  status          TEXT NOT NULL DEFAULT 'pending', -- pending | viewed | signed | declined
+  otp_hash        TEXT,
+  otp_expires     TIMESTAMPTZ,
+  otp_attempts    INTEGER NOT NULL DEFAULT 0,    -- codes faux ; bloqué à 5
+  otp_sent_count  INTEGER NOT NULL DEFAULT 0,    -- codes envoyés dans la tranche de 10 minutes en cours
+  otp_window_at   TIMESTAMPTZ,
+  otp_verified_at TIMESTAMPTZ,
+  locked_at       TIMESTAMPTZ,
+  viewed_at       TIMESTAMPTZ,
+  signed_at       TIMESTAMPTZ,
+  ip              TEXT,
+  user_agent      TEXT,
+  signature_png   TEXT,                          -- data URL PNG, 200 Ko au plus
+  nom_saisi       TEXT,
+  consent_text    TEXT,
+  method          TEXT,                          -- email_otp | crm
+  declined_at     TIMESTAMPTZ,
+  decline_reason  TEXT,
+  created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_contract_signers_contract ON contract_signers(contract_id, ordre);
+
+CREATE TABLE IF NOT EXISTS contract_events (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  contract_id UUID NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  signer_id   UUID REFERENCES contract_signers(id) ON DELETE SET NULL,
+  type        TEXT NOT NULL,   -- created | sent | viewed | otp_sent | otp_verified | otp_failed | locked | signed | declined | cancelled | completed | expired | reminded
+  detail      TEXT,
+  ip          TEXT,
+  user_agent  TEXT,
+  created_at  TIMESTAMPTZ DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_contract_events ON contract_events(contract_id, created_at);
+
+-- File d'envoi des emails de contrat (invitation, code, confirmation) : envoyés par le worker,
+-- hors séquences et hors boîte Messages du CRM.
+CREATE TABLE IF NOT EXISTS contract_mails (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  contract_id UUID NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+  signer_id   UUID REFERENCES contract_signers(id) ON DELETE SET NULL,
+  kind        TEXT NOT NULL,                     -- invite | reminder | otp | completed
+  to_email    TEXT NOT NULL,
+  to_name     TEXT,
+  subject     TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  redact      TEXT[],                            -- code et lien à effacer du corps une fois l'email traité
+  status      TEXT NOT NULL DEFAULT 'queued',    -- queued | sent | failed
+  error       TEXT,
+  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  sent_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_contract_mails_queue ON contract_mails(status, created_at) WHERE status = 'queued';
+
+DO $$ BEGIN
+  CREATE TRIGGER contracts_updated_at BEFORE UPDATE ON contracts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN
+  CREATE TRIGGER contract_templates_updated_at BEFORE UPDATE ON contract_templates
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
