@@ -77,3 +77,18 @@ def test_demo_history_covers_the_whole_year(c):
         assert s["email"]["sent"] > 0, offset
     # La démo reste séparée : les vraies données ne voient rien
     assert c.get("/api/contracts/realises").json()["totals"]["count"] == 0
+
+
+def test_dashboard_blocks_follow_the_period(c):
+    """Entonnoirs, domaines, signé et commission changent avec la période (en démo, l'année couvre plus que la semaine)."""
+    c.post("/api/demo/reset", headers=D)
+    week = c.get("/api/stats?period=week", headers=D).json()
+    year = c.get("/api/stats?period=year&offset=0", headers=D).json()
+    last_year = c.get("/api/stats?period=year&offset=3", headers=D).json()
+    assert week["brands"]["total"] < year["brands"]["total"]
+    assert year["brands"]["meeting"] >= year["brands"]["won"] > 0
+    assert week["by_domain"] != year["by_domain"]
+    assert week["deals"]["signed_amount"] < year["deals"]["signed_amount"]
+    assert week["deals"]["open_amount"] == year["deals"]["open_amount"]                # en cours : la même photo aujourd'hui
+    assert last_year["brands"]["total"] == 0 and last_year["deals"]["signed_amount"] == 0 and last_year["by_domain"] == []
+    assert "signed_count" in c.get("/api/stats", headers=D).json()["deals"]              # sans période : depuis le début

@@ -278,7 +278,7 @@ function Emails({ stats, period, mailConnected }) {
 
 /* ───────── Entonnoirs ───────── */
 
-function Funnels({ stats, pipeline }) {
+function Funnels({ stats, pipeline, chip }) {
   // « qualified » de l'API = seulement ceux qui sont encore à cette étape : on y ajoute ceux qui l'ont dépassée.
   const steps = (f, won, e = '', meeting) => [
     { key: 'total',     label: `Découvert${e}s`, count: f.total },
@@ -288,8 +288,9 @@ function Funnels({ stats, pipeline }) {
     ...(meeting == null ? [] : [{ key: 'meeting', label: 'RDV', count: meeting }]),
     { key: 'won', label: won, count: f.won },
   ]
+  // RDV : donné par l'API pour les prospects de la période (le pipeline sert de secours avec une ancienne API)
   const stage = (s) => pipeline?.find(p => p.stage === s)?.count
-  const meeting = pipeline ? (stage('meeting') || 0) + (stage('signed') || 0) : null
+  const meeting = stats.brands.meeting ?? (pipeline ? (stage('meeting') || 0) + (stage('signed') || 0) : null)
   const blocks = [
     { kind: 'brand', title: 'Marques', f: stats.brands, steps: steps(stats.brands, 'Signées', 'e', meeting),
       empty: 'Aucune marque pour l’instant.', wonLabel: 'signée', wonLabels: 'signées',
@@ -302,11 +303,13 @@ function Funnels({ stats, pipeline }) {
     <div className="grid lg:grid-cols-2 gap-5 sm:gap-6">
       {blocks.map(b => (
         <Section key={b.kind} title={`Entonnoir ${b.title.toLowerCase()}`}
-                 right={<Link to={`/prospects?type=${b.kind}`} className="link text-xs inline-flex items-center min-h-[40px] -my-2.5">Voir la liste</Link>}>
+                 right={<span className="flex items-center gap-3"><PeriodChip>{chip}</PeriodChip>
+                   <Link to={`/prospects?type=${b.kind}`} className="link text-xs inline-flex items-center min-h-[40px] -my-2.5">Voir la liste</Link></span>}>
           {b.f.total ? (
             <>
               <FunnelChart steps={b.steps} />
               <p className="text-xs text-tx2 mt-2">
+                Prospects trouvés sur la période, et jusqu’où ils sont allés depuis.{' '}
                 {plural(b.f.won, b.wonLabel, b.wonLabels)} sur {plural(b.f.contacted, ...b.contacted)}, soit {fmtPct(pct(b.f.won, b.f.contacted))}
                 {b.f.lost > 0 && <> · {plural(b.f.lost, ...b.lost)}</>}
               </p>
@@ -554,7 +557,7 @@ export default function Dashboard() {
       <section aria-label="Affaires" className="space-y-3">
         <h2 className="label">Affaires avec les marques</h2>
         <Block source={stats} what="les affaires" skeleton="h-[108px]">
-          {s => <DealsKpis deals={s.deals} />}
+          {s => <DealsKpis deals={s.deals} period={chip} />}
         </Block>
       </section>
 
@@ -569,7 +572,7 @@ export default function Dashboard() {
       </Section>
 
       {stats.data
-        ? <div className={`transition-opacity ${stats.loading ? 'opacity-50' : ''}`}><Funnels stats={stats.data} pipeline={pipeline.data} /></div>
+        ? <div className={`transition-opacity ${stats.loading ? 'opacity-50' : ''}`}><Funnels stats={stats.data} pipeline={pipeline.data} chip={chip} /></div>
         : <Section title="Entonnoirs marques et créateurs"><Block source={stats} what="les entonnoirs" skeleton="h-56" /></Section>}
 
       <Section title="Recherche de prospects" right={<PeriodChip>{chip}</PeriodChip>}>
@@ -579,7 +582,7 @@ export default function Dashboard() {
       </Section>
 
       <div className="grid xl:grid-cols-2 gap-5 sm:gap-6 items-start">
-        <Section title="Par domaine" right={<PeriodChip>Depuis le début</PeriodChip>}>
+        <Section title="Par domaine" right={<PeriodChip>{chip}</PeriodChip>}>
           <Block source={stats} what="les domaines" skeleton="h-56">{s => <Domains rows={s.by_domain} />}</Block>
         </Section>
         <Section title="Par séquence" right={<PeriodChip>{chip}</PeriodChip>}>

@@ -33,17 +33,30 @@ def series_label(period: str, d) -> str:
     return d.strftime("%d/%m")
 
 
-def deals() -> dict:
-    """Affaires avec les marques : montant en jeu, prévision pondérée par la probabilité, signé, commission."""
+# Date à laquelle une marque est devenue cliente : contrat signé, sinon passage au statut « Signé », sinon dernière mise à jour.
+SIGNED_ON = """COALESCE(
+    (SELECT MAX(c.signed_at) FROM contracts c WHERE c.brand_id = brands.id AND c.status = 'signed'),
+    (SELECT MAX(a.created_at) FROM activities a WHERE a.brand_id = brands.id AND a.type = 'status' AND a.body LIKE '%%→ Signé%%'),
+    brands.updated_at)"""
+
+
+def deals(win: Optional[dict] = None) -> dict:
+    """Affaires avec les marques : montant en jeu et prévision pondérée (aujourd'hui), signé et commission
+    (sur la période si elle est donnée, sinon depuis le début)."""
+    signed, params = "status = 'signed'", []
+    if win:
+        signed = f"status = 'signed' AND ({SIGNED_ON} {LOCAL}) >= %s AND ({SIGNED_ON} {LOCAL}) < %s"
+        params = [win["start"], win["end"]]
     row = fetchone(f"""
         SELECT COUNT(*) FILTER (WHERE montant_estime IS NOT NULL AND status NOT IN ('signed', 'lost')) AS open_count,
                COALESCE(SUM(montant_estime) FILTER (WHERE status NOT IN ('signed', 'lost')), 0) AS open_amount,
                COALESCE(SUM(montant_estime * {PROBA_SQL} / 100.0) FILTER (WHERE status NOT IN ('signed', 'lost')), 0) AS weighted,
-               COALESCE(SUM(montant_estime) FILTER (WHERE status = 'signed'), 0) AS signed_amount,
-               COALESCE(SUM(montant_estime * COALESCE(commission_pct, 0) / 100.0) FILTER (WHERE status = 'signed'), 0) AS commission,
+               COUNT(*) FILTER (WHERE {signed}) AS signed_count,
+               COALESCE(SUM(montant_estime) FILTER (WHERE {signed}), 0) AS signed_amount,
+               COALESCE(SUM(montant_estime * COALESCE(commission_pct, 0) / 100.0) FILTER (WHERE {signed}), 0) AS commission,
                COALESCE(SUM(montant_estime * COALESCE(commission_pct, 0) / 100.0 * {PROBA_SQL} / 100.0)
                         FILTER (WHERE status NOT IN ('signed', 'lost')), 0) AS commission_weighted
-        FROM brands WHERE montant_estime IS NOT NULL""")
+        FROM brands WHERE montant_estime IS NOT NULL""", params * 3)
     return {k: (round(float(v)) if v is not None else 0) for k, v in row.items()}
 
 
@@ -84,13 +97,19 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
     else:
         period, params = ("COALESCE(m.sent_at, m.created_at) >= NOW() - make_interval(days => %s)", [days]) if days else ("TRUE", [])
 
+    # Entonnoirs et domaines : les prospects trouvés sur la période, et jusqu'où ils sont allés depuis.
+    found, found_params = "TRUE", []
+    if win:
+        found, found_params = f"(created_at {LOCAL}) >= %s AND (created_at {LOCAL}) < %s", [win["start"], win["end"]]
+
     def funnel(table: str, contacted: str, replied: str, won: str) -> dict:
         return fetchone(f"""SELECT COUNT(*) AS total,
             COUNT(*) FILTER (WHERE status = 'qualified') AS qualified,
             COUNT(*) FILTER (WHERE status IN {contacted}) AS contacted,
             COUNT(*) FILTER (WHERE status IN {replied}) AS replied,
             COUNT(*) FILTER (WHERE status = '{won}') AS won,
-            COUNT(*) FILTER (WHERE status = 'lost') AS lost FROM {table}""")
+            COUNT(*) FILTER (WHERE status IN ('meeting', 'signed')) AS meeting,
+            COUNT(*) FILTER (WHERE status = 'lost') AS lost FROM {table} WHERE {found}""", found_params)
 
     brands = funnel("brands", "('contacted','replied','meeting','signed','lost')", "('replied','meeting','signed')", "signed")
     creators = funnel("creators", "('contacted','replied','registered','lost')", "('replied','registered')", "registered")
@@ -121,7 +140,7 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
         if st["sent"]:
             by_sequence.append({**s, **st})
 
-    by_domain = fetchall("""
+    by_domain = fetchall(f"""
         SELECT domaine, SUM(brands)::int AS brands, SUM(creators)::int AS creators,
                SUM(contacted)::int AS contacted, SUM(replied)::int AS replied, SUM(won)::int AS won
         FROM (
@@ -129,14 +148,14 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
                    COUNT(*) FILTER (WHERE status IN ('contacted','replied','meeting','signed','lost')) AS contacted,
                    COUNT(*) FILTER (WHERE status IN ('replied','meeting','signed')) AS replied,
                    COUNT(*) FILTER (WHERE status = 'signed') AS won
-            FROM brands WHERE secteur IS NOT NULL GROUP BY 1
+            FROM brands WHERE secteur IS NOT NULL AND {found} GROUP BY 1
             UNION ALL
             SELECT niche, 0, COUNT(*),
                    COUNT(*) FILTER (WHERE status IN ('contacted','replied','registered','lost')),
                    COUNT(*) FILTER (WHERE status IN ('replied','registered')),
                    COUNT(*) FILTER (WHERE status = 'registered')
-            FROM creators WHERE niche IS NOT NULL GROUP BY 1
-        ) x GROUP BY domaine ORDER BY SUM(brands) + SUM(creators) DESC LIMIT 20""")
+            FROM creators WHERE niche IS NOT NULL AND {found} GROUP BY 1
+        ) x GROUP BY domaine ORDER BY SUM(brands) + SUM(creators) DESC LIMIT 20""", found_params * 2)
 
     extra = {}
     if win:
@@ -156,7 +175,7 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
         "tasks_due": count("SELECT COUNT(*) FROM tasks WHERE done_at IS NULL AND due_date <= CURRENT_DATE"),
         "unread_positive": count(f"SELECT COUNT(*) FROM messages m WHERE {TO_HANDLE} AND m.sentiment = 'positive'"),
         "to_handle": count(f"SELECT COUNT(*) FROM messages m WHERE {TO_HANDLE}"),
-        "deals": deals(),
+        "deals": deals(win),
         "matches": count("SELECT COUNT(*) FROM matches"),
         "activity": activity, "by_sequence": by_sequence, "by_domain": by_domain,
     }
