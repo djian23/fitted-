@@ -1,7 +1,10 @@
 """Séquences : inscription automatique des prospects qualifiés, envois et relances."""
 import logging
+import math
 import random
+import re
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from config import DEFAULT_DAILY_EMAILS, MAX_DMS_PER_DAY
@@ -13,36 +16,149 @@ from textutils import render
 logger = logging.getLogger(__name__)
 
 CLOSED = ("replied", "meeting", "signed", "registered", "lost")
-OPT_OUT = "Si vous ne souhaitez plus recevoir nos messages, répondez simplement STOP."
+# Pied ajouté à chaque email de séquence : origine des coordonnées (recommandation CNIL) puis opposition.
+# Formules STABLES, une par ligne : outreach/replies.py doit retirer ces lignes (FOOTER_LINES) d'une réponse
+# avant de la classer, pour que notre propre « STOP » cité ne soit jamais pris pour une désinscription.
+# Elles évitent volontairement les tournures repérées comme négatives (« ne plus recevoir », « désinscri »…).
+OPT_OUT = "Si vous ne souhaitez plus recevoir de messages de Fitted, répondez simplement STOP."
+OPT_OUT_CREATOR = "Si tu ne veux plus recevoir de messages de Fitted, réponds simplement STOP."
+ORIGIN = {"brand": "Vos coordonnées proviennent de votre site ou de vos pages publiques.",
+          "creator": "Tes coordonnées proviennent de ton profil public ou de ton site."}
+FOOTER_LINES = (ORIGIN["brand"], OPT_OUT, ORIGIN["creator"], OPT_OUT_CREATOR)
 
 
 def prospect_email(kind: str, p: dict) -> str | None:
     return (p.get("email_decideur") or p.get("email_contact")) if kind == "brand" else p.get("email")
 
 
+# ── Accroche par règles ───────────────────────────────────────────────────────
+# Copie exacte dans dashboard/src/lib/templates.js (accroche) : toute modification se fait dans les deux fichiers.
+# Signaux repérés sur la fiche (texte replié : minuscules, sans accents), du plus parlant au moins parlant.
+BRAND_SIGNALS = [
+    (r"\b(programme ambassad|devenir ambassad)", "propose un programme ambassadeur"),
+    (r"\b(collab|ugc|influenceu|ambassad|createurs bienvenus)", "parle déjà de collaborations avec des créateurs"),
+    (r"\bnouvelle collection", "présente une nouvelle collection"),
+    (r"\bprecommande", "propose des précommandes"),
+    (r"\bedition limitee", "propose une édition limitée"),
+    (r"\b(lancement|bientot disponible|drop)\b", "prépare un lancement"),
+    (r"\bnouveaute", "présente des nouveautés"),
+    (r"\bcodes? promo", "propose déjà des codes promo"),
+    (r"\boffre de bienvenue", "propose une offre de bienvenue"),
+    (r"\bparrainage", "a un programme de parrainage"),
+    (r"\bnouvelle boutique", "annonce une nouvelle boutique"),
+    (r"\b(nous recrutons|on recrute|rejoignez l equipe)", "recrute"),
+    (r"\blevee de fonds", "annonce une levée de fonds"),
+    (r"\b(ulule|kisskiss)", "a fait appel au financement participatif"),
+    (r"\bfaite?s? main\b", "mise sur le fait main"),
+    (r"\b(made in france|fabrique en france|fabrication francaise)", "met en avant la fabrication française"),
+    (r"\bartisanale?s?\b", "mise sur un savoir-faire artisanal"),
+    (r"\b(slow fashion|eco ?responsable)", "met en avant une démarche éco-responsable"),
+    (r"\bvegan", "propose des produits vegan"),
+    (r"\bbio\b", "met en avant le bio"),
+]
+CREATOR_SIGNALS = [
+    (r"\bcodes? promo", "J'ai vu que tu partages déjà des codes promo avec ta communauté"),
+    (r"\b(collab|partenariat|kit media|media kit|contact pro|booking)", "J'ai vu que les collaborations font déjà partie de ton activité"),
+]
+SHOP_PLATFORMS = ("Shopify", "WooCommerce", "PrestaShop", "Wix", "Squarespace", "WiziShop", "Magento", "BigCommerce", "Webflow")
+# Hashtags trop génériques pour dire quelque chose du contenu
+GENERIC_TAGS = set(
+    "love instagood photooftheday picoftheday instadaily instamood instagram insta explore explorepage fyp foryou "
+    "viral trending reels reel happy beautiful style fashion ootd selfie moi nofilter follow followme like4like "
+    "likeforlike bonjour weekend france paris lyon marseille bordeaux lille nantes toulouse nice pub gifted collab "
+    "collaboration collaborationcommerciale partenariat partenariatremunere sponsorise".split())
+
+
+def _fold(text) -> str:
+    t = unicodedata.normalize("NFD", str(text or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", re.sub("[̀-ͯ]", "", t)).strip()
+
+
+def _que(nom: str) -> str:
+    """« que Maison Lune », « qu'Atelier Perlimpin »."""
+    return ("qu'" if re.match(r"[aeiouyàâäéèêëîïôöùûü]", nom, re.I) else "que ") + nom
+
+
+def _int_fr(n) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def accroche(kind: str, p: dict, label: str) -> str:
-    """Phrase d'ouverture propre à chaque prospect, tirée de sa fiche (sans point final)."""
+    """Phrase d'ouverture tirée du meilleur fait connu de la fiche (sans point final, sans emoji).
+    Vouvoiement pour une marque, tutoiement pour un créateur. N'utilise que des champs remplis : rien n'est inventé."""
+    signaux = [_fold(s) for s in (p.get("signaux") or []) if s]
     if kind == "brand":
-        nom = p.get("nom") or "votre marque"
+        nom = (p.get("nom") or "").strip() or "votre marque"
+        site, handle = (p.get("domaine") or "").strip(), (p.get("instagram_handle") or "").strip().lstrip("@")
+        cites = int(_num(p.get("cite_par_createurs")))
+        if cites == 1:
+            return f"J'ai vu {_que(nom)} a déjà collaboré avec un profil Instagram que nous suivons"
+        if cites > 1:
+            return f"J'ai vu {_que(nom)} a déjà collaboré avec {cites} profils Instagram que nous suivons"
         if p.get("a_pub_meta"):
-            return f"J'ai vu que {nom} fait déjà de la publicité sur Instagram et Facebook"
-        if p.get("est_ecommerce") and p.get("domaine"):
-            return f"J'ai découvert votre boutique en ligne {p['domaine']}"
-        if p.get("instagram_handle"):
-            return f"Je suis tombé sur votre compte Instagram @{p['instagram_handle']}"
-        return f"J'ai découvert {nom}" + (f" à {p['ville']}" if p.get("ville") else "")
-    partners = p.get("marques_partenaires") or []
+            pubs = int(_num(p.get("nb_pubs_meta")))
+            if pubs > 1:
+                return f"J'ai vu {_que(nom)} diffuse {pubs} publicités sur Instagram et Facebook"
+            return f"J'ai vu {_que(nom)} fait déjà de la publicité sur Instagram et Facebook"
+        for pattern, fait in BRAND_SIGNALS:
+            if any(re.search(pattern, s) for s in signaux):
+                return f"J'ai vu {_que(nom)} {fait}"
+        if p.get("est_ecommerce"):
+            plateforme = next((x for x in SHOP_PLATFORMS if x.lower() == (p.get("plateforme") or "").strip().lower()), "")
+            if site:
+                return f"J'ai parcouru votre boutique {plateforme} {site}" if plateforme else f"J'ai parcouru votre boutique en ligne {site}"
+            return "J'ai parcouru votre boutique en ligne"
+        if handle:
+            followers = int(_num(p.get("instagram_followers")))
+            if followers >= 1000:
+                return f"J'ai découvert votre compte Instagram @{handle}, suivi par {_int_fr(followers)} personnes"
+            return f"J'ai découvert votre compte Instagram @{handle}"
+        ville = (p.get("ville") or "").strip()
+        return f"J'ai découvert {nom}" + (f" à {ville}" if ville else "")
+
+    partners = []
+    for m in p.get("marques_partenaires") or []:
+        m = str(m or "").strip().lstrip("@")
+        if m and m not in partners:
+            partners.append(m)
+    if len(partners) > 1:
+        return f"J'ai vu tes collaborations avec @{partners[0]} et @{partners[1]}"
     if partners:
         return f"J'ai vu ta collaboration avec @{partners[0]}"
-    if float(p.get("engagement_rate") or 0) >= 3:
-        return "J'ai remarqué que ta communauté est vraiment engagée"
-    return f"J'ai découvert ton contenu {label.lower()} sur Instagram".replace("  ", " ")
+    for pattern, phrase in CREATOR_SIGNALS:
+        if any(re.search(pattern, s) for s in signaux):
+            return phrase
+    engagement = _num(p.get("engagement_rate"))
+    if engagement >= 3:
+        taux = f"{math.floor(engagement * 10 + 0.5) / 10:.1f}".replace(".", ",")
+        return f"J'ai remarqué que ta communauté réagit beaucoup à tes publications, avec {taux} % d'engagement"
+    rythme = _num(p.get("posts_par_semaine"))
+    if rythme >= 2:
+        n = math.floor(rythme + 0.5)
+        return "J'ai vu que tu publies presque tous les jours" if n >= 7 else f"J'ai vu que tu publies environ {n} fois par semaine"
+    if _num(p.get("part_reels")) >= 60:
+        return "J'ai vu que la plupart de tes dernières publications sont des Reels"
+    for tag in p.get("hashtags") or []:
+        tag = str(tag or "").strip().lstrip("#").lower()
+        if re.fullmatch(r"[^\W]{4,30}", tag) and _fold(tag) not in GENERIC_TAGS:
+            return f"J'ai découvert tes publications autour de #{tag}"
+    contenu = " ".join(f"J'ai découvert ton contenu {(label or '').lower()} sur Instagram".split())
+    ville = (p.get("ville") or "").strip()
+    return f"{contenu}, et j'ai vu que tu es à {ville}" if ville else contenu
 
 
 def variables(kind: str, p: dict) -> dict:
     domaine = p.get("secteur") if kind == "brand" else p.get("niche")
     label = (DOMAINS.get(domaine) or {}).get("label", domaine or "")
-    hook = p.get("accroche_ia") or accroche(kind, p, label)
+    # L'accroche rédigée par l'IA prime toujours ; on retire un éventuel point final (le modèle écrit « {accroche}. »)
+    hook = (p.get("accroche_ia") or "").strip().rstrip(".").strip() or accroche(kind, p, label)
     if kind == "brand":
         return {"prenom": p.get("prenom_decideur"), "nom": p.get("nom_decideur"), "marque": p.get("nom"),
                 "domaine": label.lower(), "ville": p.get("ville"), "site": p.get("domaine"), "accroche": hook,
@@ -54,12 +170,18 @@ def variables(kind: str, p: dict) -> dict:
             "abonnes": f"{p['followers']:,}".replace(",", " ") if p.get("followers") else ""}
 
 
-def with_footer(body: str, cfg: dict, opt_out: bool) -> str:
+def footer(kind: str = "brand") -> str:
+    """Pied d'un email de séquence : origine des coordonnées puis opposition, vouvoiement ou tutoiement."""
+    return "\n".join((ORIGIN["creator"], OPT_OUT_CREATOR) if kind == "creator" else (ORIGIN["brand"], OPT_OUT))
+
+
+def with_footer(body: str, cfg: dict, opt_out: bool, kind: str = "brand") -> str:
+    """Corps + signature + pied. kind = 'brand' (vouvoiement, par défaut) ou 'creator' (tutoiement)."""
     parts = [body.strip()]
     if cfg.get("signature"):
         parts.append(cfg["signature"].strip())
     if opt_out:
-        parts.append(OPT_OUT)
+        parts.append(footer(kind))
     return "\n\n".join(parts)
 
 

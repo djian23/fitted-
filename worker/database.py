@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import contextmanager
 
 import psycopg2
@@ -179,3 +180,87 @@ def save_message(data: dict) -> dict | None:
         f"INSERT INTO messages ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING *",
         list(data.values()),
     )
+
+
+# ── Liste d'exclusion permanente ──────────────────────────────────────────────
+# Une adresse, un domaine ou un compte Instagram qui a dit STOP (ou dont l'adresse n'existe pas)
+# n'est plus jamais contacté, même si la fiche est supprimée puis retrouvée par une recherche.
+
+SUPPRESSION_KINDS = ("email", "domain", "instagram")
+_EMAIL_OK = re.compile(r"^[^@\s<>]+@[a-z0-9.\-]+\.[a-z]{2,24}$")
+_DOMAIN_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,24}$")
+_HANDLE_OK = re.compile(r"^[a-z0-9_.]{1,30}$")
+
+
+def normalize_suppression(kind: str, value: str | None) -> str | None:
+    """Forme canonique (minuscules, sans « mailto: », sans « www. », sans @) ; None si la valeur est invalide."""
+    v = (value or "").strip().lower()
+    if kind == "email":
+        v = re.sub(r"^mailto:", "", v).split("?")[0].strip("<> ")
+        return v if _EMAIL_OK.match(v) else None
+    if kind == "domain":
+        v = v.split("@")[-1]
+        v = re.sub(r"^[a-z]+://", "", v).split("/")[0].split(":")[0].strip(".")
+        v = re.sub(r"^www\.", "", v)
+        return v if _DOMAIN_OK.match(v) else None
+    if kind == "instagram":
+        v = re.sub(r"^(?:https?://)?(?:www\.)?instagram\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
+        return v if _HANDLE_OK.match(v) else None
+    return None
+
+
+def add_suppression(kind: str, value: str | None, reason: str) -> bool:
+    """Ajoute une entrée (idempotent). Renvoie True si elle est nouvelle."""
+    v = normalize_suppression(kind, value)
+    if not v:
+        return False
+    row = execute("INSERT INTO suppressions (kind, value, reason) VALUES (%s, %s, %s) "
+                  "ON CONFLICT (kind, value) DO NOTHING RETURNING id", [kind, v, reason])
+    return row is not None
+
+
+def _email_domains(email: str) -> list[str]:
+    from textutils import web_domain
+    host = email.rsplit("@", 1)[-1]
+    return list(dict.fromkeys(d for d in (host, web_domain(host)) if d))
+
+
+def find_suppression(emails=(), domains=(), handles=()) -> dict | None:
+    """Première entrée de la liste qui concerne l'une de ces adresses, l'un de ces domaines ou comptes."""
+    em = [v for v in (normalize_suppression("email", e) for e in emails) if v]
+    dom = []
+    for d in (v for v in (normalize_suppression("domain", d) for d in domains) if v):
+        dom += _email_domains("x@" + d)          # le domaine et son domaine principal (boutique.lune.fr → lune.fr)
+    for e in em:
+        dom += _email_domains(e)
+    ig = [v for v in (normalize_suppression("instagram", h) for h in handles) if v]
+    if not (em or dom or ig):
+        return None
+    return fetchone(
+        "SELECT * FROM suppressions WHERE (kind = 'email' AND value = ANY(%s)) "
+        "OR (kind = 'domain' AND value = ANY(%s)) OR (kind = 'instagram' AND value = ANY(%s)) "
+        "ORDER BY created_at LIMIT 1", [em, list(dict.fromkeys(dom)), ig])
+
+
+def prospect_suppression(kind: str, p: dict, email: str | None = None) -> dict | None:
+    """Le prospect (ou l'adresse qu'on s'apprête à utiliser) est-il dans la liste d'exclusion ?"""
+    domains = [p.get("domaine")] if kind == "brand" else []
+    return find_suppression(emails=[email] if email else [], domains=domains, handles=[p.get("instagram_handle")])
+
+
+def suppress_prospect(kind: str, p: dict, reason: str, emails=(), whole: bool = True) -> int:
+    """Met le prospect dans la liste : ses adresses, son compte Instagram et, pour une marque, son domaine
+    (whole=False : seulement les adresses données, par exemple après un rebond)."""
+    from textutils import is_webmail
+    added = 0
+    pool = list(emails)
+    if whole:
+        pool += [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]
+    for e in dict.fromkeys(x for x in pool if x):
+        added += add_suppression("email", e, reason)
+    if whole:
+        added += add_suppression("instagram", p.get("instagram_handle"), reason)
+        dom = p.get("domaine") if kind == "brand" else None
+        if dom and not is_webmail(dom):
+            added += add_suppression("domain", dom, reason)
+    return added

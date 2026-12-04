@@ -1,6 +1,7 @@
 """Petits outils texte : emails, domaines web, détection du français."""
+import html as htmllib
 import re
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._%+\-]*@[a-zA-Z0-9][a-zA-Z0-9.\-]*\.[a-zA-Z]{2,24}")
 _BAD_EMAIL_SUFFIX = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".css", ".js", ".avif")
@@ -14,14 +15,69 @@ AGGREGATORS = {
     "whatsapp.com", "bit.ly", "msha.ke", "linkr.bio", "allmylinks.com", "snipfeed.co", "stan.store",
     "google.com", "apple.com", "spotify.com", "amazon.fr", "amzn.to", "etsy.com", "vinted.fr",
     "shopmy.us", "ltk.app", "liketk.it", "calendly.com", "doctolib.fr", "planity.com",
+    "solo.to", "tap.bio", "hoo.be", "bio.site", "linkpop.com", "komi.io", "flow.page", "lnk.to", "withkoji.com",
+    "linkfly.to", "msha.ke", "url.bio", "direct.me", "tr.ee",
 }
 
 _MULTI_TLD = {"co.uk", "com.au", "co.nz", "com.br", "co.jp", "com.tr", "co.za", "com.mx"}
 
+# Hébergements partagés : chaque sous-domaine est un site différent (une boutique, un blog…).
+# On garde donc l'hôte complet, sinon toutes les boutiques Shopify deviendraient « myshopify.com ».
+SHARED_HOSTS = (
+    "myshopify.com", "wixsite.com", "wix.com", "editorx.io", "business.site", "square.site", "squarespace.com",
+    "webflow.io", "carrd.co", "jimdofree.com", "jimdosite.com", "jimdo.com", "e-monsite.com", "wordpress.com",
+    "blogspot.com", "blogspot.fr", "over-blog.com", "company.site", "bigcartel.com", "sumupstore.com",
+    "netlify.app", "vercel.app", "github.io", "gitlab.io", "pages.dev", "mystrikingly.com", "strikingly.com",
+    "weebly.com", "webnode.fr", "webnode.page", "site123.me", "ueniweb.com", "godaddysites.com", "hubspotpagebuilder.com",
+    "wizishop.com", "shopify.com", "tumblr.com", "substack.com", "framer.website", "framer.app", "notion.site",
+    "sellfy.store", "gumroad.com", "teachable.com", "systeme.io", "simplesite.com", "ecwid.com", "onepage.website",
+)
+
+# Messageries grand public : une adresse chez elles peut appartenir à n'importe qui (jamais un « domaine » de marque)
+WEBMAIL = {
+    "gmail.com", "googlemail.com", "hotmail.com", "hotmail.fr", "outlook.com", "outlook.fr", "live.com", "live.fr",
+    "msn.com", "yahoo.com", "yahoo.fr", "ymail.com", "icloud.com", "me.com", "mac.com", "orange.fr", "wanadoo.fr",
+    "free.fr", "sfr.fr", "neuf.fr", "laposte.net", "bbox.fr", "aol.com", "aol.fr", "gmx.fr", "gmx.com", "gmx.net",
+    "protonmail.com", "proton.me", "pm.me", "numericable.fr", "club-internet.fr", "aliceadsl.fr", "cegetel.net",
+}
+
+_UNICODE_ESC = re.compile(r"\\u00([0-9a-f]{2})", re.I)
+_CFEMAIL = re.compile(r"(?:data-cfemail=[\"']|/cdn-cgi/l/email-protection#)([0-9a-f]{8,200})", re.I)
+
+
+def _cf_decode(hexa: str) -> str:
+    """Adresse masquée par Cloudflare (data-cfemail) : octets XOR la première paire."""
+    try:
+        key = int(hexa[:2], 16)
+        return "".join(chr(int(hexa[i:i + 2], 16) ^ key) for i in range(2, len(hexa) - 1, 2))
+    except ValueError:
+        return ""
+
+
+def decode_emails_text(text: str) -> str:
+    """Rend lisibles les adresses encodées dans une page : %20, \\u003e (JSON Shopify), &#64;, Cloudflare."""
+    text = text or ""
+    text = _UNICODE_ESC.sub(lambda m: chr(int(m.group(1), 16)), text)
+    hidden = [_cf_decode(h) for h in _CFEMAIL.findall(text)]
+    if "%" in text:
+        text = re.sub(r"%[0-9a-fA-F]{2}", lambda m: unquote(m.group(0)), text)
+    if "&" in text:
+        text = htmllib.unescape(text)
+    return text + (" " + " ".join(h for h in hidden if "@" in h) if hidden else "")
+
+
+def email_domain(email: str | None) -> str:
+    return (email or "").rsplit("@", 1)[-1].lower().strip(".") if email and "@" in email else ""
+
+
+def is_webmail(email_or_domain: str | None) -> bool:
+    d = email_domain(email_or_domain) if "@" in (email_or_domain or "") else (email_or_domain or "").lower()
+    return d in WEBMAIL
+
 
 def clean_emails(text: str) -> list[str]:
     out = []
-    for e in EMAIL_RE.findall(text or ""):
+    for e in EMAIL_RE.findall(decode_emails_text(text)):
         e = e.lower().strip(".")
         if len(e) > 80 or e.endswith(_BAD_EMAIL_SUFFIX) or any(p in e for p in _BAD_EMAIL_PARTS):
             continue
@@ -45,10 +101,17 @@ def web_domain(url: str | None) -> str | None:
     host = (urlparse(url).hostname or "").lower().strip(".")
     if not host or "." not in host:
         return None
+    if host.startswith("www."):
+        host = host[4:]
     parts = host.split(".")
     domain = ".".join(parts[-3:]) if ".".join(parts[-2:]) in _MULTI_TLD and len(parts) >= 3 else ".".join(parts[-2:])
     if domain in AGGREGATORS or host in AGGREGATORS:
         return None
+    for shared in SHARED_HOSTS:
+        if host.endswith("." + shared):
+            return host                 # boutique.myshopify.com : le sous-domaine EST le site
+        if host == shared:
+            return None                 # la plateforme elle-même n'est le site de personne
     return domain
 
 

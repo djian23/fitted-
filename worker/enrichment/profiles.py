@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from database import fetchall, get_key, update_brand, update_creator
-from enrichment.website import MAILTO_RE, fetch, make_client
+from enrichment.website import MAILTO_RE, RETRY_SQL, RETRY_WHEN, SITE_DOWN, fetch, make_client, note_down
 from sources.creators import remember
 from sources.hiker import Hiker, HikerError
 from textutils import clean_emails, first_email, socials
@@ -31,8 +31,11 @@ def enrich_brand_instagram(limit: int = 20, search_id=None, hiker: Hiker | None 
         cond, params = "AND b.search_id = %s", [search_id]
     brands = fetchall(
         f"SELECT b.* FROM brands b WHERE b.instagram_handle IS NOT NULL AND b.instagram_followers IS NULL {cond} "
+        # Seul un compte déjà introuvable est sauté : un verdict de la recherche de créateurs (« hors_taille »…)
+        # ne dit rien de la marque (B5).
         "AND NOT EXISTS (SELECT 1 FROM instagram_checked c WHERE c.handle = lower(b.instagram_handle) "
-        "                AND c.checked_at > NOW() - interval '30 days') ORDER BY b.score DESC, b.created_at LIMIT %s",
+        "                AND c.verdict IN ('introuvable', 'prive') AND c.checked_at > NOW() - interval '30 days') "
+        "ORDER BY b.score DESC, b.created_at LIMIT %s",
         params + [limit])
     done = 0
     for b in brands:
@@ -42,8 +45,8 @@ def enrich_brand_instagram(limit: int = 20, search_id=None, hiker: Hiker | None 
         except HikerError as e:
             logger.warning(f"Audience Instagram des marques interrompue : {e}")
             break
-        remember(handle, (p or {}).get("follower_count"), "marque" if p else "introuvable")
         if not p:
+            remember(handle, None, "introuvable")      # verdict neutre, valable pour les deux recherches
             continue
         bio = p.get("biography") or ""
         found = {
@@ -75,9 +78,13 @@ def enrich_creator_links(limit: int = 40, search_id=None, client: httpx.Client |
     cond, params = "", []
     if search_id:
         cond, params = "AND search_id = %s", [search_id]
+    if search_id:
+        cond = "AND t.search_id = %s"
     creators = fetchall(
-        f"SELECT id, website, liens FROM creators WHERE email IS NULL AND enriched_at IS NULL "
-        f"AND (website IS NOT NULL OR liens IS NOT NULL) {cond} ORDER BY score DESC, created_at LIMIT %s",
+        f"SELECT t.id, t.website, t.liens, f.n AS site_tries FROM creators t "
+        f"{RETRY_SQL.format(col='creator_id', label=SITE_DOWN)} "
+        f"WHERE t.email IS NULL AND t.enriched_at IS NULL AND {RETRY_WHEN} "
+        f"AND (t.website IS NOT NULL OR t.liens IS NOT NULL) {cond} ORDER BY t.score DESC, t.created_at LIMIT %s",
         params + [limit])
     if not creators:
         return 0
@@ -88,15 +95,18 @@ def enrich_creator_links(limit: int = 40, search_id=None, client: httpx.Client |
         for c in creators:
             urls = list(dict.fromkeys([c["website"]] + (c["liens"] or [])))
             patch = {"enriched_at": datetime.now(timezone.utc)}
+            tried = reached = 0
             for url in [u for u in urls if u][:3]:
                 if "//" not in url:
                     url = "https://" + url
                 host = (urlparse(url).hostname or "").lower()
                 if any(s in host for s in SOCIAL_HOSTS):
                     continue
+                tried += 1
                 page = fetch(client, url)
                 if not page:
                     continue
+                reached += 1
                 email = _email_in(page)
                 found = socials(page)
                 for k in ("tiktok_handle", "youtube_url"):
@@ -106,6 +116,8 @@ def enrich_creator_links(limit: int = 40, search_id=None, client: httpx.Client |
                     patch["email"] = email
                     done += 1
                     break
+            if tried and not reached and not note_down("creator", c["id"], (c.get("site_tries") or 0) + 1):
+                patch.pop("enriched_at")        # aucun lien n'a répondu : on réessaiera plus tard (B16)
             update_creator(c["id"], patch)
     finally:
         if own:
