@@ -1,0 +1,67 @@
+"""Ce que marques et créateurs ont en commun côté CRM."""
+from fastapi import HTTPException
+
+from db import execute, fetchone
+
+KINDS = {
+    "brand": {
+        "table": "brands", "col": "brand_id", "domain": "secteur", "label": "nom",
+        "email": "COALESCE(email_decideur, email_contact)",
+        "statuses": ["discovered", "qualified", "contacted", "replied", "meeting", "signed", "lost"],
+        "search": ["nom", "domaine", "instagram_handle", "email_contact", "ville"],
+        "editable": ["nom", "domaine", "secteur", "ville", "email_contact", "email_decideur", "prenom_decideur",
+                     "nom_decideur", "telephone", "instagram_handle", "linkedin_url", "categorie", "adresse", "status"],
+        "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC", "nom": "lower(nom)",
+                  "followers": "instagram_followers DESC NULLS LAST", "domaine": "secteur NULLS LAST, score DESC"},
+        "export": ["nom", "secteur", "status", "score", "domaine", "email_contact", "email_decideur", "prenom_decideur",
+                   "nom_decideur", "telephone", "instagram_handle", "instagram_followers", "linkedin_url", "categorie", "ville",
+                   "adresse", "note_google", "avis_google", "est_ecommerce", "a_pub_meta", "siren", "date_creation", "source", "created_at"],
+    },
+    "creator": {
+        "table": "creators", "col": "creator_id", "domain": "niche", "label": "instagram_handle",
+        "email": "email",
+        "statuses": ["discovered", "qualified", "contacted", "replied", "registered", "lost"],
+        "search": ["instagram_handle", "nom", "email", "bio", "ville"],
+        "editable": ["nom", "niche", "ville", "email", "telephone", "website", "status", "followers"],
+        "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC", "nom": "instagram_handle",
+                  "followers": "followers DESC NULLS LAST", "engagement": "engagement_rate DESC NULLS LAST",
+                  "domaine": "niche NULLS LAST, score DESC"},
+        "export": ["instagram_handle", "nom", "niche", "status", "score", "followers", "engagement_rate", "avg_views",
+                   "avg_likes", "avg_comments", "partenariats_count", "marques_partenaires", "email", "telephone", "website",
+                   "categorie", "ville", "pays", "bio", "created_at"],
+    },
+}
+
+CLOSED = ("replied", "meeting", "signed", "registered", "lost")
+STATUS_FR = {"discovered": "Découvert", "qualified": "Qualifié", "contacted": "Contacté", "replied": "Répondu",
+             "meeting": "RDV", "signed": "Signé", "registered": "Inscrit", "lost": "Perdu"}
+
+
+def kind_of(kind: str) -> dict:
+    if kind not in KINDS:
+        raise HTTPException(400, "Type de prospect inconnu")
+    return KINDS[kind]
+
+
+def get_prospect(kind: str, pid) -> dict:
+    row = fetchone(f"SELECT * FROM {kind_of(kind)['table']} WHERE id = %s", [str(pid)])
+    if not row:
+        raise HTTPException(404, "Prospect introuvable")
+    return row
+
+
+def log(kind: str, pid, type_: str, body: str):
+    execute(f"INSERT INTO activities ({KINDS[kind]['col']}, type, body) VALUES (%s, %s, %s)", [str(pid), type_, body])
+
+
+def set_status(kind: str, pid, old: str, new: str):
+    """Change le statut, journalise, et arrête les relances si le prospect n'est plus à relancer."""
+    k = KINDS[kind]
+    if new not in k["statuses"]:
+        raise HTTPException(400, f"Statut invalide : {new}")
+    if new == old:
+        return
+    execute(f"UPDATE {k['table']} SET status = %s WHERE id = %s", [new, str(pid)])
+    log(kind, pid, "status", f"Statut : {STATUS_FR.get(old, old)} → {STATUS_FR.get(new, new)}")
+    if new in CLOSED:
+        execute(f"UPDATE prospect_sequences SET status = 'stopped' WHERE {k['col']} = %s AND status = 'active'", [str(pid)])

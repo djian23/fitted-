@@ -7,6 +7,7 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 logger = logging.getLogger("fitted-worker")
 
 from scheduler import create_scheduler, fail_interrupted_jobs
@@ -28,7 +29,7 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
 
     logger.info("Jobs programmés :")
-    for job in scheduler.get_jobs():
+    for job in scheduler.get_jobs():  # noqa
         logger.info(f"  - {job.id}: {job.trigger}")
 
     scheduler.start()

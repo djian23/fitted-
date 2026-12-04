@@ -1,71 +1,137 @@
-import re
+"""Visite le site d'une marque (simple requête HTTP, sans navigateur) pour y trouver
+un email de contact, le compte Instagram, la page LinkedIn et repérer une boutique en ligne."""
+import ipaddress
 import logging
-import asyncio
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from crawl4ai import AsyncWebCrawler
-from database import get_brands_for_enrichment, update_brand
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from config import USER_AGENT
+from database import fetchall, update_brand
+from textutils import clean_emails
 
 logger = logging.getLogger(__name__)
 
-EMAIL_RE     = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
-INSTAGRAM_RE = re.compile(r'instagram\.com/([a-zA-Z0-9_.]{2,30})')
-LINKEDIN_RE  = re.compile(r'linkedin\.com/company/([a-zA-Z0-9_\-]+)')
-ECOMMERCE_SIGNALS = ["cdn.shopify.com", "shopify.com/s/files", "woocommerce", "add-to-cart", "panier"]
+INSTAGRAM_RE = re.compile(r"instagram\.com/([a-zA-Z0-9_.]{2,30})")
+LINKEDIN_RE = re.compile(r"https?://(?:[a-z]{2,3}\.)?linkedin\.com/company/[a-zA-Z0-9_\-%.]+")
+MAILTO_RE = re.compile(r"mailto:([^\"'?>\s]+)", re.I)
+LINK_RE = re.compile(r"href=[\"']([^\"'#]+)[\"']", re.I)
+CONTACT_HINTS = ("contact", "nous-contacter", "mentions-legales", "mentions", "a-propos", "about")
+IG_EXCLUDE = {"p", "share", "sharer", "login", "stories", "explore", "reel", "reels", "accounts", "tv", "about"}
+ECOMMERCE = ("cdn.shopify.com", "woocommerce", "add-to-cart", "addtocart", "ajouter au panier",
+             "prestashop", "/panier", "/cart", "wix-ecommerce", "bigcommerce", "magento")
+PRIORITY = ("contact", "hello", "bonjour", "info", "collab", "partenariat", "presse", "press", "marketing", "pr@")
+MAX_BYTES = 1_500_000
 
-def detect_ecommerce(html: str) -> bool:
-    return any(s in html.lower() for s in ECOMMERCE_SIGNALS)
 
-def extract_instagram(html: str) -> str | None:
-    exclude = {"p", "share", "sharer", "login", "stories", "explore", "reel", "reels"}
+def _safe_host(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    if not host or "." not in host or host.endswith((".internal", ".local", ".localhost")):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False            # jamais d'adresse IP brute
+    except ValueError:
+        return True
+
+
+def fetch(client: httpx.Client, url: str) -> str | None:
+    if not _safe_host(url):
+        return None
+    try:
+        r = client.get(url)
+        if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
+            return None
+        return r.text[:MAX_BYTES]
+    except (httpx.HTTPError, UnicodeError, ValueError):
+        return None
+
+
+def pick_email(html: str, domain: str) -> str | None:
+    mailtos = clean_emails(" ".join(MAILTO_RE.findall(html)))
+    emails = mailtos + [e for e in clean_emails(html) if e not in mailtos]
+    if not emails:
+        return None
+    same = [e for e in emails if e.endswith("@" + domain) or e.endswith("." + domain)]
+    pool = same or emails
+    return next((e for e in pool if any(p in e for p in PRIORITY)), pool[0])
+
+
+def pick_instagram(html: str) -> str | None:
     for handle in INSTAGRAM_RE.findall(html):
-        if handle.lower() not in exclude and len(handle) > 2:
-            return handle.lower()
+        handle = handle.lower().strip(".")
+        if handle not in IG_EXCLUDE and len(handle) > 2:
+            return handle
     return None
 
-def extract_contact_email(html: str) -> str | None:
-    emails = set(EMAIL_RE.findall(html))
-    exclude_domains = {"sentry.io", "example.com", "schema.org", "w3.org"}
-    clean = [
-        e.lower() for e in emails
-        if not any(d in e.lower() for d in exclude_domains) and len(e) < 80
-    ]
-    priority = ["contact", "hello", "info", "bonjour", "collab", "partenariat"]
-    return next((e for e in clean if any(p in e for p in priority)), clean[0] if clean else None)
 
-async def crawl_website(url: str) -> dict:
-    if not url.startswith("http"):
-        url = f"https://{url}"
-    try:
-        async with AsyncWebCrawler(verbose=False) as crawler:
-            result  = await crawler.arun(url=url, timeout=15)
-            combined = (result.html or "") + " " + (result.markdown or "")
-            m = LINKEDIN_RE.search(combined)
-            return {
-                "email_contact":    extract_contact_email(combined),
-                "instagram_handle": extract_instagram(combined),
-                "linkedin_url":     m.group(0) if m else None,
-                "est_ecommerce":    detect_ecommerce(result.html or ""),
-            }
-    except Exception as e:
-        logger.debug(f"crawl_website {url}: {e}")
+def contact_links(html: str, base: str) -> list[str]:
+    host = urlparse(base).hostname
+    out = []
+    for href in LINK_RE.findall(html):
+        if any(h in href.lower() for h in CONTACT_HINTS):
+            url = urljoin(base, href)
+            if urlparse(url).hostname == host and url not in out:
+                out.append(url)
+    return out[:2] or [urljoin(base, "/contact")]
+
+
+def analyse(client: httpx.Client, domain: str) -> dict:
+    base = f"https://{domain}"
+    home = fetch(client, base) or fetch(client, f"https://www.{domain}")
+    if not home:
         return {}
+    info = {
+        "email_contact": pick_email(home, domain),
+        "instagram_handle": pick_instagram(home),
+        "linkedin_url": (LINKEDIN_RE.search(home) or [None])[0],
+        "est_ecommerce": any(s in home.lower() for s in ECOMMERCE),
+    }
+    if not info["email_contact"]:
+        for url in contact_links(home, base):
+            page = fetch(client, url)
+            if page:
+                info["email_contact"] = pick_email(page, domain)
+                info["instagram_handle"] = info["instagram_handle"] or pick_instagram(page)
+                if info["email_contact"]:
+                    break
+    return info
 
-def enrich_brands_websites(limit: int = 50):
-    brands = get_brands_for_enrichment(limit)
+
+def make_client() -> httpx.Client:
+    return httpx.Client(timeout=12, follow_redirects=True, max_redirects=4,
+                        headers={"User-Agent": USER_AGENT, "Accept-Language": "fr-FR,fr;q=0.9"})
+
+
+def enrich_brands(limit: int = 40, search_id=None, client: httpx.Client | None = None) -> int:
+    cond, params = "", []
+    if search_id:
+        cond, params = "AND search_id = %s", [search_id]
+    brands = fetchall(
+        f"SELECT id, domaine, email_contact, instagram_handle, linkedin_url FROM brands "
+        f"WHERE enriched_at IS NULL AND domaine IS NOT NULL {cond} ORDER BY created_at LIMIT %s",
+        params + [limit],
+    )
     if not brands:
         return 0
+    own = client is None
+    client = client or make_client()
 
-    async def run_all():
-        enriched = 0
-        for brand in brands:
-            info = await crawl_website(brand["domaine"])
-            update = {k: v for k, v in info.items() if v}
-            update["enriched_at"] = datetime.now(timezone.utc)
-            update_brand(brand["id"], update)
-            if len(update) > 1:
-                enriched += 1
-        return enriched
+    def work(b):
+        info = analyse(client, b["domaine"])
+        patch = {k: v for k, v in info.items() if v and not b.get(k)}
+        patch["enriched_at"] = datetime.now(timezone.utc)
+        update_brand(b["id"], patch)
+        return len(patch) > 1
 
-    enriched = asyncio.run(run_all())
-    logger.info(f"Enrichissement sites: {enriched} marques mises à jour")
-    return enriched
+    try:
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            done = sum(1 for ok in pool.map(work, brands) if ok)
+    finally:
+        if own:
+            client.close()
+    logger.info(f"Sites analysés : {len(brands)}, enrichis : {done}")
+    return done

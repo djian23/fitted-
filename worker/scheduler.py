@@ -1,103 +1,119 @@
 import logging
+import os
+from datetime import datetime, timezone
+
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 logger = logging.getLogger(__name__)
 
+JOB_LABELS = {
+    "enrich_websites": "Analyse des sites",
+    "score_all": "Calcul des scores",
+    "send_sequences": "Envois et relances",
+    "poll_replies": "Lecture des réponses",
+    "recurring_searches": "Recherches récurrentes",
+}
+
 
 def create_scheduler() -> BlockingScheduler:
-    scheduler = BlockingScheduler(timezone="Europe/Paris")
-
-    scheduler.add_job(_scrape_brands,    CronTrigger(hour=2, minute=0), id="scrape_brands",    replace_existing=True)
-    scheduler.add_job(_scrape_creators,  CronTrigger(hour=3, minute=0), id="scrape_creators",  replace_existing=True)
-    scheduler.add_job(_enrich_websites,  CronTrigger(hour=4, minute=0), id="enrich_websites",  replace_existing=True)
-    scheduler.add_job(_score_all,        CronTrigger(hour=5, minute=0), id="score_all",        replace_existing=True)
-    scheduler.add_job(_send_sequences,   CronTrigger(hour=9, minute=0), id="send_sequences",   replace_existing=True)
-    scheduler.add_job(_poll_replies,     "interval", minutes=15,        id="poll_replies",     replace_existing=True)
-    scheduler.add_job(_reset_dm_counter, CronTrigger(hour=0, minute=0), id="reset_dm_counter", replace_existing=True)
-    scheduler.add_job(_run_requested_jobs, "interval", minutes=1,       id="job_requests",     replace_existing=True)
-
-    return scheduler
-
-
-def _scrape_brands():
-    from scrapers.brands_datagouv import scrape_new_companies
-    from scrapers.brands_adlibrary import scrape_ad_library
-    from scrapers.brands_gmaps import scrape_google_maps
-    scrape_new_companies(max_per_naf=50)
-    scrape_ad_library(max_per_term=100)
-    scrape_google_maps(max_per_query=20)
-
-
-def _scrape_creators():
-    from scrapers.creators_hiker import scrape_hashtag_creators
-    scrape_hashtag_creators(max_per_hashtag=50)
+    s = BlockingScheduler(timezone="Europe/Paris", job_defaults={"coalesce": True, "max_instances": 1})
+    s.add_job(_tick,            "interval", seconds=10, id="tick")
+    s.add_job(_outbox,          "interval", seconds=15, id="outbox")
+    s.add_job(_heartbeat,       "interval", minutes=1,  id="heartbeat", next_run_time=datetime.now(timezone.utc))
+    s.add_job(_score_all,       "interval", minutes=5,  id="score_all")
+    s.add_job(_poll_replies,    "interval", minutes=10, id="poll_replies")
+    s.add_job(_enrich_websites, "interval", minutes=30, id="enrich_websites")
+    s.add_job(_send_sequences,  CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"), id="send_sequences")
+    s.add_job(_recurring,       CronTrigger(hour=2, minute=30), id="recurring_searches")
+    return s
 
 
 def _enrich_websites():
-    from enrichment.website import enrich_brands_websites
-    enrich_brands_websites(limit=100)
+    from enrichment.website import enrich_brands
+    from enrichment.scoring import score_all
+    if enrich_brands(limit=40):
+        score_all()
 
 
 def _score_all():
-    from enrichment.scoring import score_brands, score_creators
-    score_brands(limit=200)
-    score_creators(limit=200)
+    from enrichment.scoring import score_all
+    score_all()
 
 
 def _send_sequences():
-    from outreach.sequences import process_sequences
+    from outreach.sequences import auto_enroll, process_sequences
+    auto_enroll()
     process_sequences()
 
 
 def _poll_replies():
-    from outreach.reply_detector import poll_replies
+    from outreach.replies import poll_replies
     poll_replies()
 
 
-def _reset_dm_counter():
-    from outreach.instagram_dm import reset_daily_counter
-    reset_daily_counter()
+def _recurring():
+    from searches import requeue_recurring
+    requeue_recurring()
+
+
+def _outbox():
+    from outreach.sequences import send_queued
+    send_queued()
+
+
+def _heartbeat():
+    """Dit au dashboard que le worker tourne et quelles clés il voit."""
+    from database import get_key, set_setting
+    import vault
+    from outreach.mailer import load_config
+    set_setting("worker_status", {
+        "seen_at": datetime.now(timezone.utc).isoformat(),
+        "secrets_key": vault.available(),
+        "mail": bool(load_config()),
+        "keys": {k: bool(get_key(k)) for k in
+                 ("hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username")},
+    }, {})
 
 
 MANUAL_JOBS = {
-    "scrape_brands":   _scrape_brands,
-    "scrape_creators": _scrape_creators,
     "enrich_websites": _enrich_websites,
-    "score_all":       _score_all,
-    "send_sequences":  _send_sequences,
-    "poll_replies":    _poll_replies,
+    "score_all": _score_all,
+    "send_sequences": _send_sequences,
+    "poll_replies": _poll_replies,
+    "recurring_searches": _recurring,
 }
 
 
 def fail_interrupted_jobs():
     from database import execute
-    execute(
-        "UPDATE job_requests SET status = 'failed', error = 'Interrompu par un redémarrage du worker', "
-        "finished_at = NOW() WHERE status = 'running'"
-    )
+    from searches import fail_interrupted
+    execute("UPDATE job_requests SET status = 'failed', error = 'Interrompu par un redémarrage du worker', "
+            "finished_at = NOW() WHERE status = 'running'")
+    fail_interrupted()
 
 
-def _run_requested_jobs():
+def _tick():
+    """Toutes les 10 s : lance les jobs demandés à la main, puis les recherches en attente."""
     from database import execute
+    from searches import run_pending
     while True:
         req = execute("""
             UPDATE job_requests SET status = 'running', started_at = NOW()
-            WHERE id = (
-                SELECT id FROM job_requests WHERE status = 'pending'
-                ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED
-            )
-            RETURNING id, job
-        """)
+            WHERE id = (SELECT id FROM job_requests WHERE status = 'pending'
+                        ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING id, job""")
         if not req:
-            return
+            break
         logger.info(f"Lancement manuel : {req['job']}")
         try:
-            MANUAL_JOBS[req["job"]]()
+            job = MANUAL_JOBS.get(req["job"])
+            if job is None:
+                raise ValueError("Job inconnu")
+            job()
             execute("UPDATE job_requests SET status = 'done', finished_at = NOW() WHERE id = %s", [req["id"]])
         except Exception as e:
             logger.exception(f"Job manuel {req['job']} en échec")
-            execute(
-                "UPDATE job_requests SET status = 'failed', error = %s, finished_at = NOW() WHERE id = %s",
-                [str(e)[:500], req["id"]],
-            )
+            execute("UPDATE job_requests SET status = 'failed', error = %s, finished_at = NOW() WHERE id = %s",
+                    [str(e)[:500], req["id"]])
+    run_pending()

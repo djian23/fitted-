@@ -1,8 +1,14 @@
-import os
+import json
+from contextlib import contextmanager
+
 import psycopg2
 import psycopg2.extras
-from contextlib import contextmanager
+
+import vault
 from config import DATABASE_URL
+
+psycopg2.extras.register_uuid()
+
 
 @contextmanager
 def cursor():
@@ -17,18 +23,21 @@ def cursor():
     finally:
         conn.close()
 
-def fetchall(sql, params=None):
+
+def fetchall(sql, params=None) -> list[dict]:
     with cursor() as cur:
         cur.execute(sql, params)
         return [dict(r) for r in cur.fetchall()]
 
-def fetchone(sql, params=None):
+
+def fetchone(sql, params=None) -> dict | None:
     with cursor() as cur:
         cur.execute(sql, params)
         row = cur.fetchone()
         return dict(row) if row else None
 
-def execute(sql, params=None):
+
+def execute(sql, params=None) -> dict | None:
     with cursor() as cur:
         cur.execute(sql, params)
         if cur.description:
@@ -36,127 +45,136 @@ def execute(sql, params=None):
             return dict(row) if row else None
         return None
 
-# ── Brands ────────────────────────────────────────────────────────────────────
 
-def upsert_brand(data: dict) -> dict | None:
-    domaine = data.get("domaine")
-    siren   = data.get("siren")
+def _update(table: str, row_id, data: dict):
+    if not data:
+        return
+    sets = ", ".join(f"{k} = %s" for k in data)
+    execute(f"UPDATE {table} SET {sets} WHERE id = %s", list(data.values()) + [row_id])
 
-    if domaine:
-        existing = fetchone("SELECT id FROM brands WHERE domaine = %s", [domaine])
-    elif siren:
-        existing = fetchone("SELECT id FROM brands WHERE siren = %s", [siren])
-    else:
-        existing = None
 
-    cols   = list(data.keys())
-    vals   = list(data.values())
-    placeholders = ", ".join(["%s"] * len(cols))
-    col_names    = ", ".join(cols)
+# ── Réglages ──────────────────────────────────────────────────────────────────
 
+def get_setting(key: str) -> tuple[dict, dict]:
+    row = fetchone("SELECT value FROM settings WHERE key = %s", [key])
+    return vault.read(row["value"] if row else None)
+
+
+def set_setting(key: str, public: dict, secret: dict | None = None):
+    if secret is None:
+        secret = get_setting(key)[1]
+    execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (%s, %s, NOW()) "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+        [key, json.dumps(vault.pack(public, secret))],
+    )
+
+
+def get_key(name: str) -> str:
+    """Clé d'API : réglages du dashboard d'abord, variable d'environnement sinon."""
+    import os
+    _, secret = get_setting("integrations")
+    return (secret.get(name.lower()) or os.environ.get(name.upper(), "") or "").strip()
+
+
+# ── Marques ───────────────────────────────────────────────────────────────────
+# Une recherche ne doit jamais écraser le travail commercial : statut, score et
+# notes d'une marque déjà connue restent intacts, on ne fait que compléter.
+
+BRAND_KEYS = [
+    ("domaine", "lower(domaine) = lower(%s)"),
+    ("siren", "siren = %s"),
+    ("meta_page_id", "meta_page_id = %s"),
+    ("instagram_handle", "lower(instagram_handle) = lower(%s)"),
+]
+
+
+def find_brand(data: dict) -> dict | None:
+    for key, cond in BRAND_KEYS:
+        if data.get(key):
+            row = fetchone(f"SELECT * FROM brands WHERE {cond} LIMIT 1", [data[key]])
+            if row:
+                return row
+    if data.get("nom") and not data.get("domaine") and not data.get("siren"):
+        return fetchone("SELECT * FROM brands WHERE lower(nom) = lower(%s) LIMIT 1", [data["nom"]])
+    return None
+
+
+def upsert_brand(data: dict) -> tuple[dict | None, bool]:
+    """Retourne (marque, créée ?)."""
+    data = {k: v for k, v in data.items() if v not in (None, "", [])}
+    if not data.get("nom"):
+        return None, False
+    existing = find_brand(data)
     if existing:
-        sets = ", ".join(f"{c} = %s" for c in cols)
-        return execute(
-            f"UPDATE brands SET {sets} WHERE id = %s RETURNING *",
-            vals + [existing["id"]],
-        )
-    else:
-        return execute(
-            f"INSERT INTO brands ({col_names}) VALUES ({placeholders}) "
-            f"ON CONFLICT DO NOTHING RETURNING *",
-            vals,
-        )
-
-def update_brand(brand_id: str, data: dict):
-    sets   = ", ".join(f"{k} = %s" for k in data)
-    params = list(data.values()) + [brand_id]
-    execute(f"UPDATE brands SET {sets} WHERE id = %s", params)
-
-def get_brands_for_enrichment(limit: int = 50) -> list:
-    return fetchall(
-        "SELECT id, domaine FROM brands WHERE enriched_at IS NULL AND domaine IS NOT NULL "
-        "ORDER BY created_at LIMIT %s",
-        [limit],
+        patch = {}
+        for k, v in data.items():
+            if k in ("status", "score", "search_id", "source", "nom"):
+                continue
+            if k in ("a_pub_meta", "est_ecommerce"):
+                if v and not existing.get(k):
+                    patch[k] = True
+            elif existing.get(k) in (None, ""):
+                patch[k] = v
+        _update("brands", existing["id"], patch)
+        return {**existing, **patch}, False
+    cols = list(data.keys())
+    row = execute(
+        f"INSERT INTO brands ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) "
+        "ON CONFLICT DO NOTHING RETURNING *",
+        list(data.values()),
     )
+    return row, row is not None
 
-def get_brands_unscored(limit: int = 100) -> list:
-    return fetchall(
-        "SELECT * FROM brands WHERE score = 0 AND status != 'signed' LIMIT %s",
-        [limit],
+
+def update_brand(brand_id, data: dict):
+    _update("brands", brand_id, data)
+
+
+# ── Créateurs ─────────────────────────────────────────────────────────────────
+
+CREATOR_REFRESH = [
+    "instagram_pk", "nom", "bio", "website", "followers", "following", "media_count",
+    "engagement_rate", "avg_likes", "avg_comments", "avg_views", "est_business",
+    "partenariats_count", "marques_partenaires", "ville", "pays", "est_verifie", "categorie",
+]
+
+
+def upsert_creator(data: dict) -> tuple[dict | None, bool]:
+    """Retourne (créateur, créé ?). Rafraîchit les chiffres, garde statut / niche / email connus."""
+    data = {k: v for k, v in data.items() if v is not None}
+    cols = list(data.keys())
+    updates = [f"{c} = EXCLUDED.{c}" for c in cols if c in CREATOR_REFRESH]
+    for c in ("email", "telephone", "niche", "source_tag", "search_id"):
+        if c in cols:
+            updates.append(f"{c} = COALESCE(creators.{c}, EXCLUDED.{c})")
+    updates.append("last_scraped_at = NOW()")
+    row = execute(
+        f"INSERT INTO creators ({', '.join(cols)}, last_scraped_at) "
+        f"VALUES ({', '.join(['%s'] * len(cols))}, NOW()) "
+        f"ON CONFLICT (instagram_handle) DO UPDATE SET {', '.join(updates)} "
+        "RETURNING *, (xmax = 0) AS inserted",
+        list(data.values()),
     )
+    if not row:
+        return None, False
+    return row, bool(row.pop("inserted"))
 
-def get_brands_to_contact(limit: int = 20) -> list:
-    return fetchall(
-        "SELECT * FROM brands WHERE status = 'qualified' AND email_decideur IS NOT NULL "
-        "AND score >= 2 ORDER BY score DESC LIMIT %s",
-        [limit],
-    )
 
-# ── Creators ──────────────────────────────────────────────────────────────────
+def update_creator(creator_id, data: dict):
+    _update("creators", creator_id, data)
 
-def upsert_creator(data: dict) -> dict | None:
-    cols         = list(data.keys())
-    vals         = list(data.values())
-    col_names    = ", ".join(cols)
-    placeholders = ", ".join(["%s"] * len(cols))
-    updates      = ", ".join(
-        f"{c} = EXCLUDED.{c}" for c in cols if c != "instagram_handle"
-    )
-    return execute(
-        f"INSERT INTO creators ({col_names}) VALUES ({placeholders}) "
-        f"ON CONFLICT (instagram_handle) DO UPDATE SET {updates} RETURNING *",
-        vals,
-    )
 
-def update_creator(creator_id: str, data: dict):
-    sets   = ", ".join(f"{k} = %s" for k in data)
-    params = list(data.values()) + [creator_id]
-    execute(f"UPDATE creators SET {sets} WHERE id = %s", params)
+# ── Journal ───────────────────────────────────────────────────────────────────
 
-def get_creators_unscored(limit: int = 100) -> list:
-    return fetchall("SELECT * FROM creators WHERE score = 0 LIMIT %s", [limit])
+def log_activity(kind: str, prospect_id, type_: str, body: str):
+    col = "brand_id" if kind == "brand" else "creator_id"
+    execute(f"INSERT INTO activities ({col}, type, body) VALUES (%s, %s, %s)", [prospect_id, type_, body])
 
-def get_creators_to_contact(limit: int = 20) -> list:
-    return fetchall(
-        "SELECT * FROM creators WHERE status = 'qualified' AND email IS NOT NULL "
-        "AND score >= 3 ORDER BY score DESC LIMIT %s",
-        [limit],
-    )
-
-# ── Messages ──────────────────────────────────────────────────────────────────
 
 def save_message(data: dict) -> dict | None:
-    cols         = list(data.keys())
-    vals         = list(data.values())
-    col_names    = ", ".join(cols)
-    placeholders = ", ".join(["%s"] * len(cols))
+    cols = list(data.keys())
     return execute(
-        f"INSERT INTO messages ({col_names}) VALUES ({placeholders}) RETURNING *",
-        vals,
+        f"INSERT INTO messages ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING *",
+        list(data.values()),
     )
-
-def get_message_by_external_id(external_id: str) -> dict | None:
-    return fetchone("SELECT * FROM messages WHERE external_id = %s", [external_id])
-
-# ── Sequences ─────────────────────────────────────────────────────────────────
-
-def get_pending_sequences() -> list:
-    return fetchall(
-        """
-        SELECT ps.*,
-               row_to_json(seq) AS sequences,
-               row_to_json(b)   AS brands,
-               row_to_json(c)   AS creators
-        FROM prospect_sequences ps
-        LEFT JOIN sequences seq ON seq.id = ps.sequence_id
-        LEFT JOIN brands    b   ON b.id   = ps.brand_id
-        LEFT JOIN creators  c   ON c.id   = ps.creator_id
-        WHERE ps.status = 'active' AND ps.next_send_at <= NOW()
-        LIMIT 50
-        """
-    )
-
-def update_prospect_sequence(seq_id: str, data: dict):
-    sets   = ", ".join(f"{k} = %s" for k in data)
-    params = list(data.values()) + [seq_id]
-    execute(f"UPDATE prospect_sequences SET {sets} WHERE id = %s", params)
