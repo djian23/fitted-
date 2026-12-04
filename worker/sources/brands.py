@@ -2,7 +2,9 @@
 instagram (comptes pro via HikerAPI), google_maps (Outscraper), meta_ads (Meta Ad Library),
 registre (Recherche d'entreprises, data.gouv — gratuit et sans clé)."""
 import logging
+import re
 import time
+from collections import Counter
 
 import httpx
 
@@ -10,7 +12,7 @@ from config import USER_AGENT
 from database import fetchall, upsert_brand
 from domains import CITIES
 from sources.creators import remember
-from textutils import first_email, french_signal, web_domain
+from textutils import first_email, french_signal, socials, web_domain
 
 logger = logging.getLogger(__name__)
 
@@ -72,18 +74,22 @@ def from_instagram(hiker, search: dict, preset: dict, limit: int) -> dict:
         if french_signal(f"{bio} {p.get('city_name') or ''} {p.get('external_url') or ''}") < 0:
             remember(handle, followers, "etranger")
             continue
+        links = " ".join((l.get("url") or "") for l in (p.get("bio_links") or []) if isinstance(l, dict))
         _save({
             "nom": p.get("full_name") or handle,
             "instagram_handle": handle,
             "instagram_pk": str(p.get("pk") or p.get("id") or ""),
             "instagram_followers": followers,
-            "domaine": web_domain(p.get("external_url")),
+            "domaine": web_domain(p.get("external_url")) or next(
+                (d for d in (web_domain(l.get("url")) for l in (p.get("bio_links") or []) if isinstance(l, dict)) if d), None),
             "email_contact": (p.get("public_email") or "").lower() or first_email(bio),
             "telephone": p.get("public_phone_number") or p.get("contact_phone_number"),
             "ville": p.get("city_name") or ville or None,
             "categorie": p.get("category_name") or p.get("category") or p.get("business_category_name"),
             "description": bio or None,
             "adresse": p.get("address_street") or None,
+            "code_postal": p.get("zip") or None,
+            "tiktok_handle": socials(f"{bio} {links}").get("tiktok_handle"),
             "source": "instagram",
         }, search, stats)
     return stats
@@ -141,22 +147,46 @@ def from_google_maps(client: httpx.Client, key: str, search: dict, preset: dict,
                 "adresse": place.get("full_address") or None,
                 "note_google": rating or None,
                 "avis_google": place.get("reviews") or None,
+                "code_postal": str(place.get("postal_code") or "") or None,
+                "google_maps_url": place.get("location_link") or None,
+                "email_contact": first_email(str(place.get("email_1") or "")),
+                "facebook_url": place.get("facebook") or None,
+                "instagram_handle": socials_instagram(place.get("instagram")),
                 "source": "google_maps",
             }, search, stats)
     return stats
 
 
+def socials_instagram(url) -> str | None:
+    m = re.search(r"instagram\.com/([a-zA-Z0-9_.]{2,30})", str(url or ""))
+    return m.group(1).lower().strip(".") if m else None
+
+
 # ── Meta Ad Library ───────────────────────────────────────────────────────────
+
+DOMAIN_LIKE = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,12}(/\S*)?$")
+META_FIELDS = "page_id,page_name,ad_creative_link_captions"
+
+
+def _meta_ads(client: httpx.Client, token: str, term: str, fields: str) -> httpx.Response:
+    return client.get(META_URL, timeout=30, params={
+        "access_token": token, "search_terms": term, "ad_reached_countries": '["FR"]',
+        "ad_active_status": "ACTIVE", "ad_type": "ALL", "fields": fields, "limit": 100})
+
 
 def from_meta_ads(client: httpx.Client, token: str, search: dict, preset: dict, limit: int) -> dict:
     if not token:
         raise SourceError("Jeton Meta manquant (Réglages → Intégrations)")
     stats = {"checked": 0, "found": 0, "new": 0}
     pages: dict[str, str] = {}
+    ads_count: Counter = Counter()
+    sites: dict[str, Counter] = {}
+    fields = META_FIELDS
     for term in preset["ads"][:3]:
-        r = client.get(META_URL, timeout=30, params={
-            "access_token": token, "search_terms": term, "ad_reached_countries": '["FR"]',
-            "ad_active_status": "ACTIVE", "ad_type": "ALL", "fields": "page_id,page_name", "limit": 100})
+        r = _meta_ads(client, token, term, fields)
+        if r.status_code == 400 and fields != "page_id,page_name":
+            fields = "page_id,page_name"          # champ refusé : on garde l'essentiel
+            r = _meta_ads(client, token, term, fields)
         if r.status_code != 200:
             try:
                 msg = r.json()["error"]["message"]
@@ -166,11 +196,20 @@ def from_meta_ads(client: httpx.Client, token: str, search: dict, preset: dict, 
         for ad in r.json().get("data", []):
             stats["checked"] += 1
             if ad.get("page_id") and ad.get("page_name"):
-                pages.setdefault(str(ad["page_id"]), ad["page_name"])
+                pid = str(ad["page_id"])
+                pages.setdefault(pid, ad["page_name"])
+                ads_count[pid] += 1
+                for cap in ad.get("ad_creative_link_captions") or []:      # le site affiché sous la pub
+                    cap = str(cap).strip().lower()
+                    domain = web_domain(cap) if DOMAIN_LIKE.match(cap) else None
+                    if domain:
+                        sites.setdefault(pid, Counter())[domain] += 1
         if len(pages) >= limit:
             break
     for page_id, name in list(pages.items())[:limit]:
-        _save({"nom": name, "meta_page_id": page_id, "a_pub_meta": True, "source": "meta_ads"}, search, stats)
+        site = sites[page_id].most_common(1)[0][0] if page_id in sites else None
+        _save({"nom": name, "meta_page_id": page_id, "a_pub_meta": True, "nb_pubs_meta": ads_count[page_id],
+               "domaine": site, "source": "meta_ads"}, search, stats)
     return stats
 
 
@@ -181,6 +220,24 @@ def _dirigeant(dirigeants: list) -> tuple[str | None, str | None]:
         if d.get("type_dirigeant") == "personne physique" and d.get("nom"):
             prenom = (d.get("prenoms") or "").split(" ")[0].split(",")[0].strip().title() or None
             return prenom, d["nom"].title()
+    return None, None
+
+
+EFFECTIFS = {"NN": "Aucun salarié", "00": "Aucun salarié", "01": "1 à 2 salariés", "02": "3 à 5 salariés",
+             "03": "6 à 9 salariés", "11": "10 à 19 salariés", "12": "20 à 49 salariés", "21": "50 à 99 salariés",
+             "22": "100 à 199 salariés", "31": "200 à 249 salariés", "32": "250 à 499 salariés",
+             "41": "500 à 999 salariés", "42": "1 000 à 1 999 salariés", "51": "2 000 à 4 999 salariés",
+             "52": "5 000 à 9 999 salariés", "53": "10 000 salariés et plus"}
+
+
+def _finances(finances) -> tuple[int | None, int | None]:
+    """(chiffre d'affaires, année) du dernier exercice publié."""
+    if not isinstance(finances, dict):
+        return None, None
+    for year in sorted(finances, reverse=True):
+        ca = (finances[year] or {}).get("ca")
+        if isinstance(ca, (int, float)) and ca > 0 and str(year).isdigit():
+            return int(ca), int(year)
     return None, None
 
 
@@ -213,6 +270,7 @@ def from_registre(client: httpx.Client, search: dict, preset: dict, limit: int) 
             name = siege.get("nom_commercial") or (siege.get("liste_enseignes") or [None])[0] or c.get("nom_complet")
             if not c.get("siren") or not name:
                 continue
+            ca, annee = _finances(c.get("finances"))
             _save({
                 "siren": c["siren"], "nom": name.title() if name.isupper() else name,
                 "code_naf": (c.get("activite_principale") or "")[:6] or None,
@@ -220,6 +278,9 @@ def from_registre(client: httpx.Client, search: dict, preset: dict, limit: int) 
                 "adresse": (siege.get("adresse") or "").title() or None,
                 "date_creation": c.get("date_creation"),
                 "prenom_decideur": prenom, "nom_decideur": nom,
+                "code_postal": siege.get("code_postal") or None,
+                "effectif": EFFECTIFS.get(str(c.get("tranche_effectif_salarie") or siege.get("tranche_effectif_salarie") or "")),
+                "chiffre_affaires": ca, "annee_ca": annee,
                 "source": "registre",
             }, search, stats)
         if page >= (body.get("total_pages") or 1):

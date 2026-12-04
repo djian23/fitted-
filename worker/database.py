@@ -137,6 +137,7 @@ CREATOR_REFRESH = [
     "instagram_pk", "nom", "bio", "website", "followers", "following", "media_count",
     "engagement_rate", "avg_likes", "avg_comments", "avg_views", "est_business",
     "partenariats_count", "marques_partenaires", "ville", "pays", "est_verifie", "categorie",
+    "liens", "hashtags", "dernier_post_at", "posts_par_semaine", "part_reels",
 ]
 
 
@@ -145,7 +146,7 @@ def upsert_creator(data: dict) -> tuple[dict | None, bool]:
     data = {k: v for k, v in data.items() if v is not None}
     cols = list(data.keys())
     updates = [f"{c} = EXCLUDED.{c}" for c in cols if c in CREATOR_REFRESH]
-    for c in ("email", "telephone", "niche", "source_tag", "search_id"):
+    for c in ("email", "telephone", "niche", "source_tag", "search_id", "tiktok_handle", "youtube_url"):
         if c in cols:
             updates.append(f"{c} = COALESCE(creators.{c}, EXCLUDED.{c})")
     updates.append("last_scraped_at = NOW()")

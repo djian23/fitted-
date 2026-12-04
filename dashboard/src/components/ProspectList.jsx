@@ -354,16 +354,36 @@ function GoogleNote({ p }) {
   )
 }
 
-/** Signaux d'une marque : e-commerce, publicité Meta, note Google. */
+// 1 250 000 → « 1,25 M€ »
+function euros(n) {
+  n = Number(n)
+  if (n >= 1_000_000) return `${(n / 1_000_000).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} M€`
+  return n >= 1_000 ? `${Math.round(n / 1_000).toLocaleString('fr-FR')} k€` : `${n.toLocaleString('fr-FR')} €`
+}
+const hasSignals = (p) => Boolean(p.est_ecommerce || p.a_pub_meta || p.note_google != null || p.chiffre_affaires || p.effectif || p.tiktok_handle)
+
+/** Signaux d'une marque : boutique en ligne, publicité Meta, taille, TikTok, note Google. */
 function BrandSignals({ p }) {
-  if (!p.est_ecommerce && !p.a_pub_meta && p.note_google == null) return <span className="text-tx3">—</span>
+  if (!hasSignals(p)) return <span className="text-tx3">—</span>
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-      {p.est_ecommerce && <Tag>E-commerce</Tag>}
-      {p.a_pub_meta && <Tag tone="blue">Pub Meta</Tag>}
+      {p.est_ecommerce && <Tag>{p.plateforme && p.plateforme !== 'WordPress' ? p.plateforme : 'E-commerce'}</Tag>}
+      {p.a_pub_meta && <Tag tone="blue">Pub Meta{p.nb_pubs_meta > 1 ? ` · ${p.nb_pubs_meta}` : ''}</Tag>}
+      {p.chiffre_affaires ? <Tag>CA {euros(p.chiffre_affaires)}</Tag> : p.effectif ? <Tag>{p.effectif}</Tag> : null}
+      {p.tiktok_handle && <Tag>TikTok</Tag>}
       <GoogleNote p={p} />
     </span>
   )
+}
+
+/** Rythme de publication d'un créateur ; signale un compte qui ne publie plus. */
+function Activity({ p }) {
+  if (p.posts_par_semaine == null && !p.dernier_post_at) return null
+  const idle = p.dernier_post_at && Date.now() - new Date(p.dernier_post_at) > 45 * 86_400_000
+  if (idle) return <span className="text-amber">Inactif depuis {fmtDate(p.dernier_post_at)}</span>
+  return p.posts_par_semaine != null
+    ? <span className="tabular-nums">{Number(p.posts_par_semaine).toLocaleString('fr-FR')} publi. / sem.</span>
+    : null
 }
 
 const decideur = (p) => [p.prenom_decideur, p.nom_decideur].filter(Boolean).join(' ')
@@ -442,7 +462,7 @@ function BrandRow({ p, client }) {
   const email = emailOf('brand', p)
   const who = decideur(p)
   const source = SOURCE_LABELS[p.source] || p.source
-  const signals = p.est_ecommerce || p.a_pub_meta || p.note_google != null
+  const signals = hasSignals(p)
   return (
     <>
       <td className={`${TD} min-w-[180px] max-w-[280px]`}>
@@ -515,6 +535,7 @@ function CreatorRow({ p, client }) {
       <td className={`${TD} whitespace-nowrap tabular-nums`}>
         <span className="font-mono text-tx">{fmtPct(p.engagement_rate)}</span>
         {p.avg_views != null && <div className={SUB}>{fmtNum(p.avg_views)} vues moy.</div>}
+        <div className={SUB}><Activity p={p} /></div>
       </td>
       <td className={TD}>
         <DomainChip slug={p.niche} />
@@ -698,7 +719,7 @@ function Card({ kind, p, client, selection }) {
               </Info>
             )}
             {p.categorie && <Info label="Catégorie">{p.categorie}</Info>}
-            {!client && (p.est_ecommerce || p.a_pub_meta || p.note_google != null) && <Info label="Signaux"><BrandSignals p={p} /></Info>}
+            {!client && hasSignals(p) && <Info label="Signaux"><BrandSignals p={p} /></Info>}
             <Info label={client ? 'Ajoutée' : 'Origine'}>
               {!client && <>{SOURCE_LABELS[p.source] || p.source || 'Inconnue'}<Dot /></>}
               <span className="font-mono text-xs tabular-nums whitespace-nowrap">{fmtDate(p.created_at)}</span>
@@ -709,6 +730,8 @@ function Card({ kind, p, client, selection }) {
             <Info label="Partenariats">
               {count > 0 ? <><span className="font-mono tabular-nums text-tx">{count}</span>{partners(p) && <><Dot />{partners(p)}</>}</> : <span className="text-tx3">Aucun repéré</span>}
             </Info>
+            {(p.posts_par_semaine != null || p.dernier_post_at) && <Info label="Activité"><Activity p={p} /></Info>}
+            {p.tiktok_handle && <Info label="TikTok"><span className="text-tx">@{p.tiktok_handle}</span></Info>}
             {p.source_tag && <Info label="Hashtag"><span className="font-mono text-xs">{p.source_tag}</span></Info>}
           </>
         )}

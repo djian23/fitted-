@@ -74,6 +74,31 @@ def french_signal(text: str) -> int:
     return score
 
 
+TIKTOK_RE = re.compile(r"tiktok\.com/@([a-zA-Z0-9_.]{2,30})", re.I)
+YOUTUBE_RE = re.compile(r"https?://(?:www\.)?youtube\.com/(?:@[\w.\-]{2,40}|channel/[\w\-]{10,40}|c/[\w.\-]{2,40}|user/[\w.\-]{2,40})", re.I)
+FACEBOOK_RE = re.compile(r"https?://(?:www\.|fr-fr\.|m\.)?facebook\.com/(?!sharer|share\b|tr\b|plugins|dialog|login|policy|help|privacy|legal)[a-zA-Z0-9.\-]{3,60}", re.I)
+PHONE_RE = re.compile(r"tel:\s*(\+?[\d][\d\s().\-]{7,20}\d)", re.I)
+
+
+def socials(text: str) -> dict:
+    """Réseaux sociaux et téléphone cités dans un texte ou une page (clés absentes si rien trouvé)."""
+    text = text or ""
+    out = {}
+    m = TIKTOK_RE.search(text)
+    if m:
+        out["tiktok_handle"] = m.group(1).lower().strip(".")
+    m = YOUTUBE_RE.search(text)
+    if m:
+        out["youtube_url"] = m.group(0)
+    m = FACEBOOK_RE.search(text)
+    if m:
+        out["facebook_url"] = m.group(0)
+    m = PHONE_RE.search(text)
+    if m:
+        out["telephone"] = re.sub(r"\s+", " ", m.group(1)).strip()
+    return out
+
+
 def render(template: str, variables: dict) -> str:
     """Remplace {prenom}, {marque}… ; une variable vide ne laisse pas de trou."""
     out = template or ""

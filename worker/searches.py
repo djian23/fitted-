@@ -8,6 +8,7 @@ from config import DEFAULT_FOLLOWERS_MAX, DEFAULT_FOLLOWERS_MIN
 from database import execute, get_key
 from domains import preset as domain_preset
 from enrichment.scoring import score_all
+from enrichment.profiles import enrich_brand_instagram, enrich_creator_links
 from enrichment.website import enrich_brands
 from sources import brands as brand_sources
 from sources.creators import search_creators
@@ -50,6 +51,10 @@ def run_creator_search(search: dict, hiker=None) -> None:
     hiker = hiker or Hiker(get_key("hiker_api_key"))
     stats = search_creators(hiker, search, domain_preset(search["domaine"], search.get("keywords")),
                             progress=_progress(search["id"]))
+    try:
+        enrich_creator_links(limit=min(200, stats["found"] or 1), search_id=search["id"])
+    except Exception:
+        logger.exception("Recherche d'emails dans les liens en bio en échec")
     score_all()
     _finish(search["id"], stats, {"instagram": stats}, None)
 
@@ -85,6 +90,7 @@ def run_brand_search(search: dict, hiker=None, client: httpx.Client | None = Non
     if totals["found"]:
         try:
             enrich_brands(limit=min(200, totals["found"]), search_id=search["id"])
+            enrich_brand_instagram(limit=min(60, totals["found"]), search_id=search["id"], hiker=hiker)
         except Exception:
             logger.exception("Enrichissement après recherche en échec")
         score_all()

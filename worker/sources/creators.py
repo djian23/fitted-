@@ -1,9 +1,11 @@
 """Recherche de créateurs Instagram d'un domaine, dans une tranche d'abonnés."""
 import logging
 import re
+from collections import Counter
+from datetime import datetime, timezone
 
 from database import execute, fetchall, upsert_creator
-from textutils import first_email, french_signal
+from textutils import first_email, french_signal, socials
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,32 @@ def partnerships(items: list, own_handle: str = "") -> tuple[int, list[str]]:
         brands += [h.lower().strip(".") for h in MENTION_RE.findall(caption(m))]
     brands = [b for b in dict.fromkeys(brands) if b and b != own_handle.lower()]
     return count, brands[:15]
+
+
+HASHTAG_RE = re.compile(r"#([\wàâäçéèêëîïôöùûüœ]{3,40})", re.I)
+
+
+def activity(items: list) -> dict:
+    """Rythme de publication, part de vidéos et hashtags favoris, sur les dernières publications."""
+    recent = [m for m in items if not m.get("timeline_pinned_user_ids")][:18] or items[:18]
+    dates = sorted((m["taken_at"] for m in recent if isinstance(m.get("taken_at"), (int, float)) and m["taken_at"] > 0), reverse=True)
+    out = {}
+    if dates:
+        out["dernier_post_at"] = datetime.fromtimestamp(dates[0], tz=timezone.utc)
+    if len(dates) >= 3 and dates[0] > dates[-1]:
+        out["posts_par_semaine"] = min(99.9, round((len(dates) - 1) / ((dates[0] - dates[-1]) / 86400) * 7, 1))
+    if recent:
+        videos = sum(1 for m in recent if m.get("product_type") == "clips" or m.get("media_type") == 2)
+        out["part_reels"] = round(100 * videos / len(recent))
+    tags = Counter(t.lower() for m in recent for t in HASHTAG_RE.findall(caption(m)))
+    if tags:
+        out["hashtags"] = ["#" + t for t, _ in tags.most_common(8)]
+    return out
+
+
+def profile_links(profile: dict) -> list[str]:
+    urls = [profile.get("external_url")] + [l.get("url") for l in (profile.get("bio_links") or []) if isinstance(l, dict)]
+    return list(dict.fromkeys(u.strip() for u in urls if isinstance(u, str) and u.strip()))[:6]
 
 
 def known_handles(handles: list[str]) -> set[str]:
@@ -115,12 +143,17 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | No
         elif signal < 0:
             return None, "etranger"
     count, brands = partnerships(items, handle)
+    links = profile_links(profile)
+    social = socials(bio + " " + " ".join(links))
     return {
         "instagram_handle": handle,
         "instagram_pk": pk,
         "nom": profile.get("full_name") or None,
         "bio": bio or None,
-        "website": profile.get("external_url") or None,
+        "website": profile.get("external_url") or (links[0] if links else None),
+        "liens": links or None,
+        "tiktok_handle": social.get("tiktok_handle"),
+        "youtube_url": social.get("youtube_url"),
         "email": (profile.get("public_email") or "").lower() or first_email(bio),
         "followers": followers,
         "following": profile.get("following_count"),
@@ -134,6 +167,7 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | No
         "partenariats_count": count,
         "marques_partenaires": brands,
         **media_stats(items, followers),
+        **activity(items),
     }, "ok"
 
 

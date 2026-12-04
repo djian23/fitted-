@@ -175,6 +175,28 @@ ALTER TABLE creators
   ADD COLUMN IF NOT EXISTS categorie   TEXT,
   ADD COLUMN IF NOT EXISTS est_verifie BOOLEAN DEFAULT FALSE;
 
+-- Tout ce qui aide à décider et à personnaliser le premier message
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS tiktok_handle    TEXT,
+  ADD COLUMN IF NOT EXISTS facebook_url     TEXT,
+  ADD COLUMN IF NOT EXISTS contact_url      TEXT,
+  ADD COLUMN IF NOT EXISTS plateforme       TEXT,       -- Shopify, WooCommerce…
+  ADD COLUMN IF NOT EXISTS code_postal      TEXT,
+  ADD COLUMN IF NOT EXISTS google_maps_url  TEXT,
+  ADD COLUMN IF NOT EXISTS nb_pubs_meta     INTEGER,    -- publicités actives repérées
+  ADD COLUMN IF NOT EXISTS effectif         TEXT,       -- tranche du registre
+  ADD COLUMN IF NOT EXISTS chiffre_affaires BIGINT,
+  ADD COLUMN IF NOT EXISTS annee_ca         INTEGER;
+ALTER TABLE creators
+  ADD COLUMN IF NOT EXISTS tiktok_handle     TEXT,
+  ADD COLUMN IF NOT EXISTS youtube_url       TEXT,
+  ADD COLUMN IF NOT EXISTS liens             TEXT[],
+  ADD COLUMN IF NOT EXISTS hashtags          TEXT[],
+  ADD COLUMN IF NOT EXISTS dernier_post_at   TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS posts_par_semaine NUMERIC(4,1),
+  ADD COLUMN IF NOT EXISTS part_reels        INTEGER,   -- % de vidéos dans les dernières publications
+  ADD COLUMN IF NOT EXISTS enriched_at       TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_brands_secteur  ON brands(secteur);
 CREATE INDEX IF NOT EXISTS idx_creators_niche  ON creators(niche);
 CREATE INDEX IF NOT EXISTS idx_brands_search   ON brands(search_id);

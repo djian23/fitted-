@@ -117,7 +117,8 @@ def make_router(kind: str) -> APIRouter:
         writer.writerow(cols)
         for r in rows:
             # une cellule qui commence par = + - @ serait lue comme une formule par Excel
-            writer.writerow([("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) if v is not None else "" for v in (r[c] for c in cols)])
+            values = (", ".join(map(str, v)) if isinstance(v, list) else v for v in (r[c] for c in cols))
+            writer.writerow([("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) if v is not None else "" for v in values])
         return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{table}-{date.today()}.csv"'})
 

@@ -6,6 +6,15 @@ import { CopyIcon, ExtLink, Icon, dayShort, instaUrl, telUrl, webLabel, webUrl }
 
 const has = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
 const yesNo = (v) => (v == null ? null : v ? 'Oui' : 'Non')
+const tiktokUrl = (h) => `https://www.tiktok.com/@${String(h).replace(/^@/, '')}`
+// 1 250 000 → « 1,25 M€ », 800 000 → « 800 k€ »
+function euros(n) {
+  n = Number(n)
+  if (n >= 1_000_000) return `${(n / 1_000_000).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} M€`
+  if (n >= 1_000) return `${Math.round(n / 1_000).toLocaleString('fr-FR')} k€`
+  return `${n.toLocaleString('fr-FR')} €`
+}
+const adsLibraryUrl = (pageId) => `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=FR&view_all_page_id=${pageId}`
 
 function country(code) {
   try { return new Intl.DisplayNames(['fr'], { type: 'region' }).of(code) || code } catch { return code }
@@ -18,6 +27,7 @@ export function KeyFigures({ kind, p, timeline }) {
     ? [
         has(p.instagram_followers) && { label: 'Abonnés Instagram', value: fmtNum(p.instagram_followers) },
         has(p.note_google) && { label: 'Note Google', value: Number(p.note_google).toLocaleString('fr-FR'), sub: has(p.avis_google) ? `${fmtInt(p.avis_google)} avis` : null },
+        has(p.chiffre_affaires) && { label: 'Chiffre d’affaires', value: euros(p.chiffre_affaires), sub: has(p.annee_ca) ? `Exercice ${p.annee_ca}` : null },
         { label: 'Score', value: `${p.score ?? 0}/5`, tone: p.score >= 4 ? 'blue' : undefined },
       ]
     : [
@@ -26,13 +36,15 @@ export function KeyFigures({ kind, p, timeline }) {
         { label: 'Vues moyennes', value: fmtNum(p.avg_views) },
         { label: 'Likes moyens', value: fmtNum(p.avg_likes) },
         { label: 'Partenariats', value: fmtInt(p.partenariats_count ?? 0) },
+        has(p.posts_par_semaine) && { label: 'Publications', value: `${Number(p.posts_par_semaine).toLocaleString('fr-FR')} / sem.`,
+          sub: has(p.dernier_post_at) ? `Dernière ${timeAgo(p.dernier_post_at)}` : null },
       ]
   items.push(last
     ? { label: 'Dernier échange', value: dayShort(last.at), tone: last.direction === 'inbound' ? 'green' : undefined,
         sub: `${last.direction === 'inbound' ? 'Reçu' : 'Envoyé'} ${timeAgo(last.at)}` }
     : { label: 'Dernier échange', value: '—', sub: 'Jamais contacté' })
   const list = items.filter(Boolean)
-  const cols = list.length === 4 ? 'sm:grid-cols-4' : list.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+  const cols = list.length === 4 || list.length >= 7 ? 'sm:grid-cols-4' : list.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
   return (
     <div className={`grid grid-cols-2 ${cols} gap-2.5`}>
       {list.map(k => <Kpi key={k.label} {...k} />)}
@@ -63,16 +75,32 @@ function brandGroups(p) {
           {has(p.instagram_followers) && <span className="text-tx2 tabular-nums">{p.instagram_handle && ' · '}{fmtInt(p.instagram_followers)} abonnés</span>}
         </span>
       )],
+      ['TikTok', p.tiktok_handle, v => <ExtLink href={tiktokUrl(v)}>@{v}</ExtLink>],
+      ['Facebook', p.facebook_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['LinkedIn', p.linkedin_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['Page contact', p.contact_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
     ]],
     ['Entreprise', [
-      ['Ville', p.ville],
+      ['Ville', [p.code_postal, p.ville].filter(Boolean).join(' ') || null],
       ['Adresse', p.adresse, v => <ExtLink href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v)}`}>{v}</ExtLink>],
       ['Catégorie', p.categorie],
       ['Description', p.description],
-      ['Note Google', p.note_google, v => <span className="tabular-nums">{Number(v).toLocaleString('fr-FR')} / 5{has(p.avis_google) && ` · ${fmtInt(p.avis_google)} avis`}</span>],
-      ['Vente en ligne', yesNo(p.est_ecommerce)],
-      ['Pub Meta', yesNo(p.a_pub_meta)],
+      ['Note Google', p.note_google, v => (
+        <span className="tabular-nums">
+          {Number(v).toLocaleString('fr-FR')} / 5{has(p.avis_google) && ` · ${fmtInt(p.avis_google)} avis`}
+          {has(p.google_maps_url) && <> · <ExtLink href={p.google_maps_url}>Voir la fiche</ExtLink></>}
+        </span>
+      )],
+      ['Vente en ligne', p.est_ecommerce == null ? null : p.est_ecommerce ? `Oui${p.plateforme ? ` · ${p.plateforme}` : ''}` : 'Non'],
+      ['Site réalisé avec', p.est_ecommerce ? null : p.plateforme],
+      ['Pub Meta', p.a_pub_meta == null ? null : p.a_pub_meta ? 'Oui' : 'Non', v => (
+        <span>
+          {v}{p.a_pub_meta && has(p.nb_pubs_meta) && <span className="text-tx2 tabular-nums"> · {fmtInt(p.nb_pubs_meta)} pub{p.nb_pubs_meta > 1 ? 's' : ''} active{p.nb_pubs_meta > 1 ? 's' : ''} repérée{p.nb_pubs_meta > 1 ? 's' : ''}</span>}
+          {p.a_pub_meta && has(p.meta_page_id) && <> · <ExtLink href={adsLibraryUrl(p.meta_page_id)}>Voir ses pubs</ExtLink></>}
+        </span>
+      )],
+      ['Effectif', p.effectif],
+      ['Chiffre d’affaires', p.chiffre_affaires, v => <span className="tabular-nums">{euros(v)}{has(p.annee_ca) && ` (${p.annee_ca})`}</span>],
       ['SIREN', p.siren, v => <span className="font-mono tabular-nums">{v}</span>],
       ['Code NAF', p.code_naf, v => <span className="font-mono">{v}</span>],
       ['Date de création', p.date_creation, v => fmtDate(v)],
@@ -93,6 +121,11 @@ function creatorGroups(p) {
       ['Email', p.email, v => <Mail value={v} />],
       ['Téléphone', p.telephone, v => <Phone value={v} />],
       ['Site ou lien', p.website, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['Autres liens', (p.liens || []).filter(l => l !== p.website), list => (
+        <span className="flex flex-col gap-0.5 min-w-0">{list.map(l => <ExtLink key={l} href={webUrl(l)}>{webLabel(l)}</ExtLink>)}</span>
+      )],
+      ['TikTok', p.tiktok_handle, v => <ExtLink href={tiktokUrl(v)}>@{v}</ExtLink>],
+      ['YouTube', p.youtube_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['Ville', p.ville],
       ['Pays', p.pays, v => country(v)],
     ]],
@@ -104,12 +137,18 @@ function creatorGroups(p) {
       ['Likes moyens', p.avg_likes, v => <span className="tabular-nums">{fmtInt(v)}</span>],
       ['Commentaires moyens', p.avg_comments, v => <span className="tabular-nums">{fmtInt(v)}</span>],
       ['Vues moyennes', p.avg_views, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Rythme', p.posts_par_semaine, v => <span className="tabular-nums">{Number(v).toLocaleString('fr-FR')} publication{v > 1 ? 's' : ''} par semaine</span>],
+      ['Dernière publication', p.dernier_post_at, v => <span>{fmtDate(v)} · {timeAgo(v)}</span>],
+      ['Part de vidéos', p.part_reels, v => <span className="tabular-nums">{v} % des dernières publications</span>],
     ]],
     ['Profil', [
       ['Bio', p.bio, v => <span className="whitespace-pre-wrap">{v}</span>],
       ['Catégorie', p.categorie],
       ['Compte pro', yesNo(p.est_business)],
       ['Compte vérifié', yesNo(p.est_verifie)],
+      ['Hashtags favoris', p.hashtags, list => (
+        <span className="flex flex-wrap gap-1.5">{list.map(h => <span key={h} className="chip">{h}</span>)}</span>
+      )],
       ['Partenariats', p.partenariats_count ?? 0, n => (
         <span className="flex flex-wrap items-center gap-1.5">
           <span className="tabular-nums">{n > 0 ? `${fmtInt(n)} repéré${n > 1 ? 's' : ''}` : 'Aucun repéré'}</span>
@@ -175,6 +214,7 @@ const FIELDS = {
     { key: 'nom_decideur', label: 'Nom du décideur' },
     { key: 'email_decideur', label: 'Email du décideur', type: 'email' },
     { key: 'linkedin_url', label: 'LinkedIn', placeholder: 'linkedin.com/in/…', mode: 'url' },
+    { key: 'tiktok_handle', label: 'TikTok', placeholder: '@marque' },
     { key: 'ville', label: 'Ville' },
     { key: 'categorie', label: 'Catégorie' },
     { key: 'adresse', label: 'Adresse', wide: true },
@@ -185,6 +225,7 @@ const FIELDS = {
     { key: 'email', label: 'Email', type: 'email' },
     { key: 'telephone', label: 'Téléphone', type: 'tel' },
     { key: 'website', label: 'Site ou lien', placeholder: 'linktr.ee/…', mode: 'url' },
+    { key: 'tiktok_handle', label: 'TikTok', placeholder: '@compte' },
     { key: 'ville', label: 'Ville' },
     { key: 'followers', label: 'Abonnés', type: 'number' },
   ],
@@ -207,6 +248,7 @@ export function EditForm({ kind, p, onClose }) {
     for (const f of fields) {
       let v = String(form[f.key] ?? '').trim()
       if (f.key === 'instagram_handle') v = cleanHandle(v)
+      if (f.key === 'tiktok_handle') v = v.replace(/^https?:\/\/(www\.)?tiktok\.com\//i, '').replace(/^@/, '').split(/[/?]/)[0].toLowerCase()
       if (f.type === 'email' && v && !EMAIL.test(v)) throw new Error(`${f.label} : l’adresse n’a pas l’air valide.`)
       if (f.type === 'number') {
         if (v && !/^\d+$/.test(v)) throw new Error(`${f.label} : écris un nombre entier, sans espace.`)

@@ -32,7 +32,11 @@ def create_scheduler() -> BlockingScheduler:
 def _enrich_websites():
     from enrichment.website import enrich_brands
     from enrichment.scoring import score_all
-    if enrich_brands(limit=40):
+    from enrichment.profiles import enrich_brand_instagram, enrich_creator_links
+    done = enrich_brands(limit=40)
+    done += enrich_brand_instagram(limit=20)
+    done += enrich_creator_links(limit=40)
+    if done:
         score_all()
 
 

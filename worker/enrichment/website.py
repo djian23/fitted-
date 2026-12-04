@@ -1,5 +1,6 @@
 """Visite le site d'une marque (simple requête HTTP, sans navigateur) pour y trouver
-un email de contact, le compte Instagram, la page LinkedIn et repérer une boutique en ligne."""
+un email de contact, le téléphone, les réseaux sociaux, la description, et repérer une boutique en ligne."""
+import html as htmllib
 import ipaddress
 import logging
 import re
@@ -11,7 +12,7 @@ import httpx
 
 from config import USER_AGENT
 from database import fetchall, update_brand
-from textutils import clean_emails
+from textutils import clean_emails, socials
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,26 @@ ECOMMERCE = ("cdn.shopify.com", "woocommerce", "add-to-cart", "addtocart", "ajou
              "prestashop", "/panier", "/cart", "wix-ecommerce", "bigcommerce", "magento")
 PRIORITY = ("contact", "hello", "bonjour", "info", "collab", "partenariat", "presse", "press", "marketing", "pr@")
 MAX_BYTES = 1_500_000
+PLATFORMS = (("Shopify", ("cdn.shopify.com", "myshopify.com")), ("WooCommerce", ("woocommerce",)),
+             ("PrestaShop", ("prestashop",)), ("Magento", ("magento", "mage/cookies")), ("Wix", ("wixstatic.com", "wix.com")),
+             ("Squarespace", ("squarespace",)), ("Webflow", ("webflow",)), ("WiziShop", ("wizishop",)),
+             ("BigCommerce", ("bigcommerce",)), ("WordPress", ("wp-content",)))
+META_DESC_RE = re.compile(
+    r"<meta[^>]+(?:name|property)=[\"'](?:description|og:description)[\"'][^>]*?content=[\"']([^\"']{20,600})[\"']"
+    r"|<meta[^>]+content=[\"']([^\"']{20,600})[\"'][^>]*?(?:name|property)=[\"'](?:description|og:description)[\"']", re.I)
+
+
+def pick_description(page: str) -> str | None:
+    m = META_DESC_RE.search(page)
+    if not m:
+        return None
+    text = re.sub(r"\s+", " ", htmllib.unescape(m.group(1) or m.group(2))).strip()
+    return text[:400] or None
+
+
+def pick_platform(page: str) -> str | None:
+    low = page.lower()
+    return next((name for name, marks in PLATFORMS if any(k in low for k in marks)), None)
 
 
 def _safe_host(url: str) -> bool:
@@ -84,20 +105,30 @@ def analyse(client: httpx.Client, domain: str) -> dict:
     home = fetch(client, base) or fetch(client, f"https://www.{domain}")
     if not home:
         return {}
+    found = socials(home)
     info = {
         "email_contact": pick_email(home, domain),
         "instagram_handle": pick_instagram(home),
         "linkedin_url": (LINKEDIN_RE.search(home) or [None])[0],
         "est_ecommerce": any(s in home.lower() for s in ECOMMERCE),
+        "plateforme": pick_platform(home),
+        "description": pick_description(home),
+        "tiktok_handle": found.get("tiktok_handle"),
+        "facebook_url": found.get("facebook_url"),
+        "telephone": found.get("telephone"),
     }
-    if not info["email_contact"]:
-        for url in contact_links(home, base):
+    links = contact_links(home, base)
+    if not info["email_contact"] or not info["telephone"]:
+        for url in links:
             page = fetch(client, url)
-            if page:
-                info["email_contact"] = pick_email(page, domain)
-                info["instagram_handle"] = info["instagram_handle"] or pick_instagram(page)
-                if info["email_contact"]:
-                    break
+            if not page:
+                continue
+            info["contact_url"] = info.get("contact_url") or url
+            info["email_contact"] = info["email_contact"] or pick_email(page, domain)
+            info["instagram_handle"] = info["instagram_handle"] or pick_instagram(page)
+            info["telephone"] = info["telephone"] or socials(page).get("telephone")
+            if info["email_contact"] and info["telephone"]:
+                break
     return info
 
 
@@ -111,7 +142,7 @@ def enrich_brands(limit: int = 40, search_id=None, client: httpx.Client | None =
     if search_id:
         cond, params = "AND search_id = %s", [search_id]
     brands = fetchall(
-        f"SELECT id, domaine, email_contact, instagram_handle, linkedin_url FROM brands "
+        f"SELECT * FROM brands "
         f"WHERE enriched_at IS NULL AND domaine IS NOT NULL {cond} ORDER BY created_at LIMIT %s",
         params + [limit],
     )
