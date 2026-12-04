@@ -153,11 +153,13 @@ def run_pending() -> int:
         if not search:
             return done
         logger.info(f"Recherche {search['target']} / {search['domaine']} ({search['id']})")
+        import errorlog
         try:
-            if search["target"] == "creator":
-                run_creator_search(search)
-            else:
-                run_brand_search(search)
+            with errorlog.scope(search_id=search["id"], target=search.get("target"), domaine=search.get("domaine")):
+                if search["target"] == "creator":
+                    run_creator_search(search)
+                else:
+                    run_brand_search(search)
         except (HikerError, ApifyError, ValueError, brand_sources.SourceError) as e:
             _finish(search["id"], {"checked": 0, "found": 0, "new": 0}, {}, str(e))
         except Exception as e:

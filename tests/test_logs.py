@@ -22,6 +22,7 @@ DSN = __import__("os").environ["DATABASE_URL"]
 
 @pytest.fixture(autouse=True)
 def empty():
+    errorlog.reset_breadcrumbs()
     for t in ("error_log", "unipile_events", "unipile_accounts", "apify_usage", "mail_accounts"):
         execute(f"DELETE FROM {t}")
     yield
@@ -87,6 +88,103 @@ def test_handler_keeps_traceback_and_exception_text(handler):
     assert "Traceback" in r["detail"] and "ValueError" in r["detail"]
     assert "hunter2" not in r["message"] + r["detail"] and "[masqué]" in r["detail"]
     assert r["context"]["message_id"] == 42
+
+
+class FakeResponse:
+    status_code, reason_phrase = 429, "Too Many Requests"
+    text = '{"error": "rate limited", "api_key": "cle-secrete-123"}'
+
+    class request:
+        method, url = "GET", "https://api.hikerapi.com/v2/user/by/username?username=lea&access_key=cle-secrete-456"
+
+
+class FakeHTTPError(Exception):
+    response = FakeResponse()
+
+    @property
+    def request(self):                                     # comme httpx : lève quand la requête n'est pas renseignée
+        raise RuntimeError("The .request property has not been set")
+
+
+def test_occurrence_keeps_scope_breadcrumbs_service_response_and_environment(monkeypatch):
+    """Ce que faisait le robot juste avant, le contexte de la portée, la réponse du service, où dans le code, la version."""
+    monkeypatch.setitem(errorlog._ENV, "version", "abc1234")
+    h = errorlog.DbHandler(connect, level=logging.INFO)
+    log = logging.getLogger("sources.hiker")
+    log.addHandler(h)
+    log.setLevel(logging.INFO)
+    try:
+        errorlog.reset_breadcrumbs()
+        with errorlog.scope(job="recurring_searches", search_id="s-1", mail_account="equipe@exemple.fr"):
+            log.info("Recherche mode : 40 comptes à vérifier")
+            log.info("GET https://api.hikerapi.com/v2/user?access_key=cle-secrete-789 → 200")
+            try:
+                raise FakeHTTPError("HikerAPI → 429")
+            except FakeHTTPError:
+                log.exception("Recherche interrompue", extra=errorlog.ctx(prospect_kind="creator"))
+        log.info("après la portée")
+        log.warning("Sans portée")
+    finally:
+        log.removeHandler(h)
+        log.setLevel(logging.NOTSET)
+    r, plain = rows()
+    assert r["count"] == 1 and r["exc_type"] == "FakeHTTPError" and r["version"] == r["first_version"] == "abc1234"
+    assert "test_logs.py:" in r["location"] and "test_occurrence_keeps" in r["location"]
+    assert r["context"]["job"] == "recurring_searches" and r["context"]["search_id"] == "s-1"
+    assert r["context"]["prospect_kind"] == "creator"
+    assert "job" not in plain["context"]                                   # la portée ne déborde pas
+    (ev,) = fetchall("SELECT * FROM error_log_events WHERE log_id = %s", [r["id"]])
+    assert [b["message"] for b in ev["breadcrumbs"]][-2:] == [
+        "Recherche mode : 40 comptes à vérifier", "GET https://api.hikerapi.com/v2/user?access_key=[masqué] → 200"]
+    assert ev["http"]["status"] == 429 and ev["http"]["reason"] == "Too Many Requests"
+    assert "cle-secrete" not in json.dumps(ev["http"]) and "rate limited" in ev["http"]["body"]
+    assert ev["http"]["method"] == "GET" and "username=lea" in ev["http"]["url"]
+    assert ev["env"]["service"] == "worker" and ev["env"]["version"] == "abc1234" and "uptime_s" in ev["env"]
+    assert "Traceback" in ev["detail"]
+    # l'avertissement suivant voit l'erreur dans son fil d'Ariane
+    (ev2,) = fetchall("SELECT * FROM error_log_events WHERE log_id = %s", [plain["id"]])
+    assert [b["message"] for b in ev2["breadcrumbs"]][-2:] == ["Recherche interrompue", "après la portée"]
+    assert errorlog.http_info(ValueError("x")) is None
+
+
+def test_occurrences_are_capped_and_counted_per_day(handler):
+    log = logging.getLogger("outreach.mailer")
+    for i in range(errorlog.MAX_EVENTS + 5):
+        log.error(f"Lecture IMAP interrompue après {i} message(s)", extra=errorlog.ctx(step=i))
+    (r,) = rows()
+    assert r["count"] == errorlog.MAX_EVENTS + 5
+    ev = fetchall("SELECT context FROM error_log_events WHERE log_id = %s ORDER BY id", [r["id"]])
+    assert len(ev) == errorlog.MAX_EVENTS and ev[-1]["context"]["step"] == errorlog.MAX_EVENTS + 4   # les plus récentes
+    assert fetchone("SELECT SUM(n) AS n FROM error_log_days WHERE log_id = %s", [r["id"]])["n"] == errorlog.MAX_EVENTS + 5
+
+
+def test_scheduled_job_crash_is_logged_once_with_its_context(handler):
+    """Une tâche qui plante : une seule entrée (pas de doublon APScheduler), avec la tâche, sa durée et le fil d'Ariane."""
+    import scheduler
+    aps = logging.getLogger("apscheduler.executors.default")
+    mailer_log = logging.getLogger("outreach.mailer")
+    handler.setLevel(logging.INFO)
+    mailer_log.setLevel(logging.INFO)
+    scheduler.logger.addHandler(handler)
+
+    def poll():
+        mailer_log.info("Relevé de equipe@exemple.fr : 3 nouveaux")
+        raise KeyError("thread_ref")
+    job = scheduler._job("poll_replies", poll)
+    try:
+        with pytest.raises(KeyError) as ex:
+            job()
+        aps.error('Job "_poll_replies (trigger: interval[0:10:00])" raised an exception', exc_info=ex.value.args and
+                  (type(ex.value), ex.value, ex.value.__traceback__))
+    finally:
+        mailer_log.setLevel(logging.NOTSET)
+        scheduler.logger.removeHandler(handler)
+    (r,) = rows()
+    assert r["message"] == "La tâche « Lecture des réponses » a planté : 'thread_ref'" and r["category"] == "email"
+    assert r["context"]["job"] == "poll_replies" and "duration_s" in r["context"] and r["context"]["job_started"]
+    assert "test_logs.py:" in r["location"] and "poll" in r["location"] and r["exc_type"] == "KeyError"
+    ev = fetchone("SELECT breadcrumbs FROM error_log_events WHERE log_id = %s", [r["id"]])
+    assert ev["breadcrumbs"][-1]["message"] == "Relevé de equipe@exemple.fr : 3 nouveaux"
 
 
 def test_handler_never_raises_when_database_is_down_and_retries_later():
@@ -223,7 +321,9 @@ def test_api_500_is_recorded_without_body_and_response_unchanged():
     main.app.add_api_route("/api/contracts/_boom/{prospect_id}", boom, methods=["POST"])
     try:
         client = TestClient(main.app, raise_server_exceptions=False)
-        r = client.post("/api/contracts/_boom/42?token=jeton-dans-url", json={"note": "corps-confidentiel-xyz"})
+        r = client.post("/api/contracts/_boom/42?token=jeton-dans-url&page=2", json={"note": "corps-confidentiel-xyz"},
+                        headers={"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit Safari/604.1",
+                                 "referer": "https://dashboard.example/contracts?vue=realises"})
         assert r.status_code == 500 and r.text == "Internal Server Error"
         client.post("/api/contracts/_boom/43", json={"note": "autre"})
     finally:
@@ -235,6 +335,14 @@ def test_api_500_is_recorded_without_body_and_response_unchanged():
     everything = json.dumps({k: str(v) for k, v in row.items()})
     assert "corps-confidentiel" not in everything and "jeton-dans-url" not in everything and "hunter2" not in everything
     assert "RuntimeError" in row["detail"]
+    first, last = fetchall("SELECT * FROM error_log_events WHERE log_id = %s ORDER BY id", [row["id"]])
+    ctx = first["context"]
+    assert ctx["params"] == ["page", "token"] and ctx["path_params"] == ["prospect_id"]     # noms seulement
+    assert ctx["client"] == "Safari · iPhone" and ctx["page"] == "/contracts" and ctx["duration_ms"] >= 0
+    assert ctx["path"] == "/api/contracts/_boom/42" and len(ctx["request_id"]) == 8
+    assert "params" not in last["context"] and last["context"]["path"] == "/api/contracts/_boom/43"
+    assert "test_logs.py:" in row["location"] and row["exc_type"] == "RuntimeError" and first["env"]["service"] == "api"
+    assert "jeton-dans-url" not in json.dumps(first, default=str) and "corps-confidentiel" not in json.dumps(first, default=str)
 
 
 def test_http_errors_are_not_recorded(c):
@@ -351,6 +459,11 @@ def test_list_filters_counts_detail_resolve(c):
     assert d["advice"]["action"]["to"] == "/settings#mail"
     assert {"type": "prospect", "kind": "brand", "id": str(bid), "label": "Fiche Atelier Test"} in d["links"]
     assert any(l.get("to") == "/settings#mail" for l in d["links"])
+    assert d["subject"] == "Atelier Test · equipe@exemple.fr"
+    assert d["explain"]["what"] and d["explain"]["impact"] and d["explain"]["fix"] == d["advice"]["text"]
+    assert len(d["days"]) == 14 and d["frames"] == [] and len(d["events"]) == 1 and d["env"]["service"] == "worker"
+    listed = next(x for x in c.get("/api/logs").json()["data"] if x["id"] == str(ids["smtp"]))
+    assert listed["subject"] == "Atelier Test · equipe@exemple.fr" and listed["today"] == 1
     assert c.get("/api/logs/00000000-0000-0000-0000-000000000000").status_code == 404
 
     assert c.post(f"/api/logs/{ids['smtp']}/resolve").json()["resolved_at"]
@@ -369,6 +482,48 @@ def test_list_filters_counts_detail_resolve(c):
     assert c.get("/api/logs?period=all").json()["total"] == 0
 
 
+TRACE = """Traceback (most recent call last):
+  File "/app/scheduler.py", line 40, in run
+    return fn()
+  File "/app/outreach/mailer.py", line 212, in compose
+    msg["To"] = formataddr((to_name, to_email))
+  File "/usr/local/lib/python3.12/email/utils.py", line 91, in formataddr
+    address.encode('ascii')
+  File "/usr/local/lib/python3.12/site-packages/httpx/_client.py", line 10, in send
+    raise exc
+UnicodeEncodeError: 'ascii' codec can't encode character '\\xe9' in position 7
+"""
+
+
+def test_detail_shows_frames_occurrences_history_and_related(c):
+    bid = execute("INSERT INTO brands (nom) VALUES ('Maison Ocre') RETURNING id")["id"]
+    other = execute("INSERT INTO brands (nom) VALUES ('Maison Lin') RETURNING id")["id"]
+    with main.cursor() as cur:
+        for pid in (other, bid):
+            lid = errorlog.write(cur, errorlog.make_entry(
+                "robot", "error", "email", "Envoi séquence en échec : 'ascii' codec can't encode", TRACE,
+                {"prospect_kind": "brand", "prospect_id": str(pid), "mail_account": "equipe@exemple.fr"},
+                exc_type="UnicodeEncodeError", location="outreach/mailer.py:212 · compose",
+                breadcrumbs=[{"at": "2026-12-04T10:00:00+00:00", "level": "info", "logger": "outreach.sequences",
+                              "message": "Étape 2 pour Maison"}],
+                env={"service": "worker", "version": "abc1234"}))
+        rel = errorlog.write(cur, errorlog.make_entry("robot", "warning", "email", "Lecture IMAP interrompue", None,
+                                                      {"mail_account": "equipe@exemple.fr"}))
+    d = c.get(f"/api/logs/{lid}").json()
+    assert d["count"] == 2 and d["today"] == 2 and d["days"][-1]["n"] == 2 and d["location"] == "outreach/mailer.py:212 · compose"
+    assert [f["file"] for f in d["frames"]] == ["scheduler.py", "outreach/mailer.py", "email/utils.py", "httpx/_client.py"]
+    assert [f["app"] for f in d["frames"]] == [True, True, False, False] and d["frames"][1]["fn"] == "compose"
+    assert d["frames"][1]["code"] == 'msg["To"] = formataddr((to_name, to_email))'
+    assert d["exceptions"] == ["UnicodeEncodeError: 'ascii' codec can't encode character '\\xe9' in position 7"]
+    assert [e["subject"] for e in d["events"]] == ["Maison Ocre · equipe@exemple.fr", "Maison Lin · equipe@exemple.fr"]
+    assert d["breadcrumbs"][0]["message"] == "Étape 2 pour Maison" and d["env"]["version"] == "abc1234"
+    assert "caractère" in d["explain"]["what"] and d["explain"]["impact"]
+    assert [x["id"] for x in d["related"]] == [str(rel)]
+    one = c.get(f"/api/logs/{lid}/events/{d['events'][0]['id']}").json()
+    assert one["frames"][1]["fn"] == "compose" and "UnicodeEncodeError" in one["detail"]
+    assert c.get(f"/api/logs/{rel}/events/{d['events'][0]['id']}").status_code == 404
+
+
 def test_export_csv(c):
     seed_entries()
     r = c.get("/api/logs/export?period=30j")
@@ -380,7 +535,7 @@ def test_export_csv(c):
 
 
 def test_advice_for_known_errors():
-    from routers.logs import advice
+    from routers.logs import advice, explain
     cases = [({"category": "email", "message": "Envois suspendus (auth) : Identifiants refusés"}, "/settings#mail"),
              ({"category": "linkedin", "message": "Compte à reconnecter (CREDENTIALS)"}, "/settings#messageries"),
              ({"category": "recherche", "message": "Apify : plafond journalier atteint (BudgetError)"}, "/settings#outils"),
@@ -390,8 +545,14 @@ def test_advice_for_known_errors():
               "/settings#automatisations")]
     for entry, to in cases:
         assert advice(entry)["action"]["to"] == to, entry
-    assert "bug du CRM" in advice({"category": "api", "message": "Erreur serveur"})["text"]
-    assert "base de données" in advice({"category": "base", "message": "could not connect"})["text"]
+    api = explain({"category": "api", "message": "Erreur serveur"})
+    assert "bug du CRM" in api["what"] and "rapport complet" in api["fix"] and api["impact"]
+    db = explain({"category": "base", "message": "could not connect"})
+    assert "base de données" in db["what"] and "Postgres" in db["fix"]
+    gmail = explain({"category": "email", "message": "534-5.7.9 Application-specific password required"})
+    assert "mot de passe d'application" in gmail["what"] and "rien n'est perdu" in gmail["impact"]
+    for cats, pattern, what, impact, fix, where in __import__("routers.logs").logs.ADVICE:     # chaque règle est complète
+        assert what and impact and fix, pattern
 
 
 # ── Purge ─────────────────────────────────────────────────────────────────────
@@ -433,6 +594,12 @@ def test_demo_logs_without_network(c, monkeypatch):
     one = next(x for x in r["data"] if x["context"].get("prospect_id"))
     d = c.get(f"/api/logs/{one['id']}", headers=D).json()
     assert any(l["type"] == "prospect" for l in d["links"]) and d["advice"]["text"]
+    assert d["events"] and d["subject"] and d["explain"]["impact"] and d["env"]["version"]
+    full = [c.get(f"/api/logs/{x['id']}", headers=D).json() for x in r["data"]]
+    assert any(x["breadcrumbs"] and x["http"] and x["frames"] == [] for x in full)                 # HikerAPI 429
+    assert any(x["frames"] and x["location"] for x in full) and any(sum(dd["n"] for dd in x["days"]) > 3 for x in full)
+    assert all(len(x["events"]) == min(x["count"], 20) for x in full)
+    assert any(len({e["subject"] for e in x["events"]}) > 1 for x in full)                         # plusieurs fiches touchées
     assert c.post(f"/api/logs/{one['id']}/resolve", headers=D).status_code == 200      # écrit dans la démo seulement
     assert c.get("/api/logs?status=all&period=all").json()["total"] == 0                # le vrai journal est intact
     assert c.get("/api/logs/export?period=all", headers=D).text.count("\n") >= 16

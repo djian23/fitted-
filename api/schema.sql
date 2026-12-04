@@ -980,3 +980,30 @@ CREATE TABLE IF NOT EXISTS error_log (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_error_log_fingerprint ON error_log(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_error_log_last_seen ON error_log(last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_error_log_open ON error_log(last_seen DESC) WHERE resolved_at IS NULL;
+ALTER TABLE error_log ADD COLUMN IF NOT EXISTS exc_type TEXT;        -- type d'exception (KeyError, HTTPStatusError…)
+ALTER TABLE error_log ADD COLUMN IF NOT EXISTS location TEXT;        -- « outreach/mailer.py:212 · compose »
+ALTER TABLE error_log ADD COLUMN IF NOT EXISTS version TEXT;         -- version déployée (commit) à la dernière occurrence
+ALTER TABLE error_log ADD COLUMN IF NOT EXISTS first_version TEXT;   -- … et à la première
+
+-- Occurrences détaillées (les 20 dernières par erreur) : contexte du moment, ce que faisait le robot juste avant,
+-- réponse du service externe, environnement (service, version, machine)
+CREATE TABLE IF NOT EXISTS error_log_events (
+  id          BIGSERIAL PRIMARY KEY,
+  log_id      UUID NOT NULL REFERENCES error_log(id) ON DELETE CASCADE,
+  at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  message     TEXT NOT NULL,
+  context     JSONB NOT NULL DEFAULT '{}',
+  breadcrumbs JSONB NOT NULL DEFAULT '[]',
+  http        JSONB,
+  env         JSONB NOT NULL DEFAULT '{}',
+  detail      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_error_log_events_log ON error_log_events(log_id, at DESC);
+
+-- Occurrences par jour (heure de Paris) : graphique des 14 derniers jours
+CREATE TABLE IF NOT EXISTS error_log_days (
+  log_id UUID NOT NULL REFERENCES error_log(id) ON DELETE CASCADE,
+  day    DATE NOT NULL,
+  n      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (log_id, day)
+);

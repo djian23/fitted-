@@ -24,6 +24,7 @@ from calendar_fr import at_paris, is_office_time, next_business_day, next_office
 from database import execute, fetchall, fetchone, get_key, log_activity, save_message
 
 logger = logging.getLogger(__name__)
+import errorlog  # noqa: E402
 from errorlog import ctx  # noqa: E402  (contexte du journal d'erreurs)
 
 _lock = threading.Lock()
@@ -511,7 +512,8 @@ def process(cl=None, sleep=time.sleep, now: datetime | None = None, budget: int 
             if channel == "whatsapp" and acc.get("connected_at") and \
                     acc["connected_at"] > now - timedelta(hours=WA_WARMUP_HOURS):
                 continue                                  # compte tout juste connecté : on attend 24 h
-            sent[channel] = _run_channel(cl, acc, channel, sleep, budget)
+            with errorlog.scope(unipile_account=acc.get("account_id"), account_name=acc.get("name"), channel=channel):
+                sent[channel] = _run_channel(cl, acc, channel, sleep, budget)
     finally:
         if own and cl is not None:
             cl.close()

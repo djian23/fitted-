@@ -8,6 +8,7 @@ export const logsApi = {
   summary:    () => req('/api/logs/summary'),
   alerts:     () => req('/api/logs/alerts'),
   get:        (id) => req(`/api/logs/${id}`),
+  event:      (id, eventId) => req(`/api/logs/${id}/events/${eventId}`),   // trace d'une occurrence précise
   resolve:    (id) => post(`/api/logs/${id}/resolve`),
   reopen:     (id) => post(`/api/logs/${id}/reopen`),
   resolveAll: (filters) => post('/api/logs/resolve-all', filters),

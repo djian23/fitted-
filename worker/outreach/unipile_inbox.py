@@ -22,6 +22,7 @@ from database import creator_label, execute, fetchall, fetchone, get_setting, lo
 from outreach import unipile_send as us
 
 logger = logging.getLogger(__name__)
+import errorlog  # noqa: E402
 from errorlog import ctx  # noqa: E402  (contexte du journal d'erreurs)
 LABEL = {"linkedin": "LinkedIn", "instagram_dm": "DM Instagram", "whatsapp": "WhatsApp"}
 POLL_MARGIN = timedelta(minutes=15)       # on relit un peu avant le dernier passage : rien ne passe entre deux
@@ -50,7 +51,8 @@ def process_events(limit: int = 50) -> int:
             continue                                   # pris par un autre passage
         payload = ev["payload"] if isinstance(ev["payload"], dict) else json.loads(ev["payload"])
         try:
-            status, why = handle(payload)
+            with errorlog.scope(unipile_event=ev["id"], event_kind=ev.get("kind")):
+                status, why = handle(payload)
         except Exception as e:
             logger.exception(f"Événement Unipile {ev['event_key']} non traité",
                              extra=ctx(unipile_event=ev["id"], event_kind=ev.get("kind")))

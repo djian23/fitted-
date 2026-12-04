@@ -20,23 +20,53 @@ JOB_LABELS = {
 
 def create_scheduler() -> BlockingScheduler:
     s = BlockingScheduler(timezone="Europe/Paris", job_defaults={"coalesce": True, "max_instances": 1})
-    s.add_job(_tick,            "interval", seconds=10, id="tick")
-    s.add_job(_outbox,          "interval", seconds=15, id="outbox")
-    s.add_job(_contract_mails,  "interval", seconds=15, id="contract_mails")
-    s.add_job(_heartbeat,       "interval", minutes=1,  id="heartbeat", next_run_time=datetime.now(timezone.utc))
-    s.add_job(_score_all,       "interval", minutes=5,  id="score_all")
-    s.add_job(_poll_replies,    "interval", minutes=10, id="poll_replies")
-    s.add_job(_enrich_websites, "interval", minutes=30, id="enrich_websites")
-    s.add_job(_send_sequences_on_time, CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"), id="send_sequences")
-    s.add_job(_reply_reminders, "interval", minutes=15, id="reply_reminders")
-    s.add_job(_recurring,       CronTrigger(hour=2, minute=30), id="recurring_searches")
-    s.add_job(_analyse,         "interval", minutes=20, id="analyse_ia")
-    # Unipile (LinkedIn, Instagram, WhatsApp) : envois espacés au hasard, jamais à heure fixe (jitter)
-    s.add_job(_unipile_events,  "interval", seconds=15, id="unipile_events")
-    s.add_job(_unipile_poll,    "interval", minutes=10, jitter=240, id="unipile_poll")
-    s.add_job(_unipile_sends,   "interval", minutes=6,  jitter=200, id="unipile_sends")
+    jobs = [
+        ("tick",               _tick,                   dict(trigger="interval", seconds=10)),
+        ("outbox",             _outbox,                 dict(trigger="interval", seconds=15)),
+        ("contract_mails",     _contract_mails,         dict(trigger="interval", seconds=15)),
+        ("heartbeat",          _heartbeat,              dict(trigger="interval", minutes=1, next_run_time=datetime.now(timezone.utc))),
+        ("score_all",          _score_all,              dict(trigger="interval", minutes=5)),
+        ("poll_replies",       _poll_replies,           dict(trigger="interval", minutes=10)),
+        ("enrich_websites",    _enrich_websites,        dict(trigger="interval", minutes=30)),
+        ("send_sequences",     _send_sequences_on_time, dict(trigger=CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"))),
+        ("reply_reminders",    _reply_reminders,        dict(trigger="interval", minutes=15)),
+        ("recurring_searches", _recurring,              dict(trigger=CronTrigger(hour=2, minute=30))),
+        ("analyse_ia",         _analyse,                dict(trigger="interval", minutes=20)),
+        # Unipile (LinkedIn, Instagram, WhatsApp) : envois espacés au hasard, jamais à heure fixe (jitter)
+        ("unipile_events",     _unipile_events,         dict(trigger="interval", seconds=15)),
+        ("unipile_poll",       _unipile_poll,           dict(trigger="interval", minutes=10, jitter=240)),
+        ("unipile_sends",      _unipile_sends,          dict(trigger="interval", minutes=6, jitter=200)),
+    ]
+    for job_id, fn, opts in jobs:
+        s.add_job(_job(job_id, fn), id=job_id, name=fn.__name__, **opts)
     s.add_listener(_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
     return s
+
+
+def _job(job_id: str, fn):
+    """Tâche programmée : contexte « tâche » pour tout ce qu'elle logge, fil d'Ariane remis à zéro, et en cas de plantage
+    une seule entrée au journal, avec la tâche, sa durée et ce qu'elle faisait juste avant (APScheduler ne la
+    réenregistre pas : l'exception est marquée)."""
+    def run():
+        import time
+        import errorlog
+        label, category = errorlog.JOBS.get(job_id, (job_id, "systeme"))
+        errorlog.reset_breadcrumbs()
+        started = time.monotonic()
+        with errorlog.scope(job=job_id, job_started=datetime.now(timezone.utc).isoformat(timespec="seconds")):
+            try:
+                return fn()
+            except Exception as e:
+                logger.exception(f"La tâche « {label} » a planté",
+                                 extra=errorlog.ctx(category=category, duration_s=round(time.monotonic() - started, 1)))
+                try:
+                    e._fitted_logged = True
+                except Exception:
+                    pass
+                raise
+    run.__name__ = fn.__name__
+    run.__wrapped__ = fn
+    return run
 
 
 # Dernière tâche « visible » terminée (journal d'erreurs : « dernière tâche du robot ») ; les tâches qui tournent
@@ -216,6 +246,7 @@ def fail_interrupted_jobs():
 
 def _tick():
     """Toutes les 10 s : lance les jobs demandés à la main, puis les recherches en attente."""
+    import time
     import errorlog
     from database import execute
     from searches import run_pending
@@ -228,14 +259,18 @@ def _tick():
         if not req:
             break
         logger.info(f"Lancement manuel : {req['job']}")
+        errorlog.reset_breadcrumbs()
+        started = time.monotonic()
         try:
             job = MANUAL_JOBS.get(req["job"])
             if job is None:
                 raise ValueError("Job inconnu")
-            job()
+            with errorlog.scope(job=req["job"], manual=True):
+                job()
             execute("UPDATE job_requests SET status = 'done', finished_at = NOW() WHERE id = %s", [req["id"]])
         except Exception as e:
-            logger.exception(f"Job manuel {req['job']} en échec", extra=errorlog.ctx(job=req["job"]))
+            logger.exception(f"Job manuel {req['job']} en échec",
+                             extra=errorlog.ctx(job=req["job"], manual=True, duration_s=round(time.monotonic() - started, 1)))
             execute("UPDATE job_requests SET status = 'failed', error = %s, finished_at = NOW() WHERE id = %s",
                     [str(e)[:500], req["id"]])
     run_pending()

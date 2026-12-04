@@ -19,7 +19,8 @@ def install_error_log() -> logging.Handler | None:
         import psycopg2
         import errorlog
         from config import DATABASE_URL
-        handler = errorlog.DbHandler(lambda: psycopg2.connect(DATABASE_URL, connect_timeout=5))
+        # INFO : les messages ordinaires ne sont pas écrits, ils servent de « juste avant l'erreur »
+        handler = errorlog.DbHandler(lambda: psycopg2.connect(DATABASE_URL, connect_timeout=5), level=logging.INFO)
         logging.getLogger().addHandler(handler)
         return handler
     except Exception as e:                       # le journal ne doit jamais empêcher le robot de démarrer

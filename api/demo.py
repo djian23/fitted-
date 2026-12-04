@@ -100,7 +100,7 @@ def _seeded_at() -> float | None:
                         "AND to_regclass('demo.contract_mails') IS NOT NULL AND to_regclass('demo.form_hits') IS NOT NULL "
                         "AND to_regclass('demo.conversation_state') IS NOT NULL AND to_regclass('demo.unipile_accounts') IS NOT NULL "
                         "AND to_regclass('demo.apify_usage') IS NOT NULL AND to_regclass('demo.mailbox') IS NOT NULL "
-                        "AND to_regclass('demo.error_log') IS NOT NULL")
+                        "AND to_regclass('demo.error_log') IS NOT NULL AND to_regclass('demo.error_log_days') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
@@ -1059,14 +1059,15 @@ def _seed_logs(cur, brands, creators, seq_b, ago):
         ("api", "warning", "webhook", "Webhook Unipile refusé : en-tête secret absent ou invalide", None,
          {"route": "/api/unipile/webhook"}, 27, 96, 0.3, False),
         ("robot", "warning", "recherche", "HikerAPI /v2/user/by/username → 429", None,
-         {"logger": "sources.hiker", "where": "hiker._get:50"}, 12, 20, 3, False),
+         {"logger": "sources.hiker", "where": "hiker._get:50", "job": "tick", "search_id": "demo-recherche-mode",
+          "target": "creator", "domaine": "mode"}, 12, 20, 3, False),
         ("robot", "warning", "ia", "IA : clé Groq refusée", None, {"logger": "llm"}, 4, 26, 5, False),
         ("robot", "error", "email", f"Envoi séquence 5f0c2a1e-0000-4000-8000-000000000042 en échec : 'ascii' codec can't "
          "encode character '\\xe9' in position 7",
          TRACE.format(file="outreach/mailer.py", line=212, fn="compose", code="msg['To'] = formataddr((to_name, to_email))",
                       exc="UnicodeEncodeError: 'ascii' codec can't encode character '\\xe9' in position 7 (simulation)"),
          {"prospect_kind": "brand", "prospect_id": str(b), "sequence_id": str(seq_b), "mail_account": "equipe@fitted.example",
-          "logger": "outreach.sequences"}, 1, 6, 6, False),
+          "logger": "outreach.sequences"}, 4, 30, 6, False),
         ("robot", "warning", "email", "Lecture IMAP interrompue après 12 message(s) : timed out", None,
          {"logger": "outreach.mailer"}, 5, 40, 8, False),
         ("robot", "warning", "enrichissement", "Audience Instagram des marques interrompue : HikerAPI → 404", None,
@@ -1084,16 +1085,85 @@ def _seed_logs(cur, brands, creators, seq_b, ago):
                       exc="KeyError: 'score' (simulation)"), {"route": "/api/brands/{prospect_id}", "method": "GET"}, 2, 30, 28, True),
         ("robot", "warning", "contrats", "Email de contrat non envoyé (otp) : Aucune boîte mail connectée", None,
          {"logger": "outreach.contract_mail"}, 1, 75, 75, True),
-        ("robot", "error", "dm", "DM @lea.mode.demo : Instagram : challenge_required", None,
+        ("robot", "error", "dm", f"DM @{CREATORS[3]}.demo : Instagram : challenge_required", None,
          {"prospect_kind": "creator", "prospect_id": str(c), "logger": "outreach.sequences"}, 2, 130, 120, True),
         ("robot", "error", "systeme", "Job manuel analyse_ia en échec : Interrompu par un redémarrage du worker", None,
          {"job": "analyse_ia", "logger": "scheduler"}, 1, 290, 290, True),
     ]
+    # Détails des occurrences : ce que faisait le robot juste avant, réponse du service, emplacement dans le code
+    crumbs = {
+        "Envoi séquence": [("outreach.sequences", "info", "Envois : 4 email(s) à partir de equipe@fitted.example"),
+                           ("outreach.sequences", "info", "Étape 2 « Relance douce » pour Maison Écume"),
+                           ("outreach.mailer", "info", "Email envoyé à contact@maison-ecume.example"),
+                           ("outreach.sequences", "info", "Étape 1 « Premier contact » pour Atelier Iris")],
+        "HikerAPI": [("searches", "info", "Recherche creator / mode (simulation)"),
+                     ("sources.hiker", "info", "Hashtag #modeethique : 48 comptes"),
+                     ("httpx", "info", "HTTP Request: GET https://api.hikerapi.com/v2/user/by/username?username=lea.mode \"HTTP/1.1 200 OK\""),
+                     ("httpx", "info", "HTTP Request: GET https://api.hikerapi.com/v2/user/by/username?username=ines.style \"HTTP/1.1 429 Too Many Requests\"")],
+        "Envois d'emails suspendus": [("outreach.sequences", "info", "Envois : 6 email(s) à partir de equipe@fitted.example"),
+                                      ("outreach.mailer", "warning", "Connexion SMTP smtp.gmail.com:587")],
+        "Lecture IMAP": [("outreach.replies", "info", "Relevé de equipe@fitted.example"),
+                         ("outreach.mailer", "info", "IMAP : 12 message(s) lu(s) sur 40")],
+        "La tâche « Lecture des réponses »": [("outreach.replies", "info", "Relevé de equipe@fitted.example")],
+    }
+    http = {
+        "HikerAPI": {"status": 429, "reason": "Too Many Requests", "method": "GET",
+                     "url": "https://api.hikerapi.com/v2/user/by/username?username=ines.style",
+                     "body": '{"detail": "Rate limit exceeded: 20 per 1 second (simulation)"}'},
+        "Apify": {"status": 402, "reason": "Payment Required", "method": "POST",
+                  "url": "https://api.apify.com/v2/acts/clockworks~tiktok-scraper/run-sync-get-dataset-items",
+                  "body": '{"error": {"type": "not-enough-usage-to-run-paid-actor", "message": "Not enough usage credit (simulation)"}}'},
+        "Audience Instagram": {"status": 404, "reason": "Not Found", "method": "GET",
+                               "url": "https://api.hikerapi.com/v2/user/by/username?username=maison.alba",
+                               "body": '{"detail": "User not found (simulation)"}'},
+        "Envois d'emails suspendus": {"smtp_code": 534, "body": "5.7.9 Application-specific password required (simulation)"},
+    }
+    where = {"Envoi séquence": "outreach/mailer.py:212 · compose", "HikerAPI": "sources/hiker.py:50 · _get",
+             "La tâche « Lecture des réponses »": "database.py:16 · cursor",
+             "Erreur serveur": "routers/prospects.py:120 · get_prospect",
+             "Envois d'emails suspendus": "outreach/mailer.py:152 · set_mail_health",
+             "Lecture IMAP": "outreach/mailer.py:420 · fetch_inbound", "Apify": "sources/apify.py:88 · run_actor",
+             "Audience Instagram": "enrichment/profiles.py:51 · enrich_brand_instagram"}
+    others = [x["id"] for x in brands[5:12]]
+    rnd = __import__("random").Random(7)
+
+    def pick(table, msg):
+        return next((v for k, v in table.items() if msg.startswith(k) or k in msg[:40]), None)
+
     for source, level, cat, msg, detail, ctx, n, first, last, resolved in rows:
-        lid = errorlog.write(cur, errorlog.make_entry(source, level, cat, msg, detail, ctx))
+        lid = errorlog.write(cur, errorlog.make_entry(source, level, cat, msg, detail, ctx, location=pick(where, msg),
+                                                      exc_type=(detail or "").strip().splitlines()[-1].split(":")[0] if detail else ""))
         cur.execute("UPDATE error_log SET count = %s, first_seen = NOW() - %s * interval '1 hour', "
-                    "last_seen = NOW() - %s * interval '1 hour', resolved_at = CASE WHEN %s THEN NOW() - %s * interval '1 hour' END "
-                    "WHERE id = %s", [n, first, last, resolved, max(0, last - 1), lid])
+                    "last_seen = NOW() - %s * interval '1 hour', resolved_at = CASE WHEN %s THEN NOW() - %s * interval '1 hour' END, "
+                    "version = %s, first_version = %s WHERE id = %s",
+                    [n, first, last, resolved, max(0, last - 1), "d3m0f1t", "d3m0f1t" if first < 100 else "9a7c2e1", lid])
+        cur.execute("DELETE FROM error_log_events WHERE log_id = %s", [lid])
+        cur.execute("DELETE FROM error_log_days WHERE log_id = %s", [lid])
+        hours = sorted([last] + [rnd.uniform(last, first) for _ in range(n - 2)] + ([first] if n > 1 else []), reverse=True)
+        bc = pick(crumbs, msg) or []
+        for i, h in enumerate(hours):
+            at_s = f"(NOW() - {h:.3f} * interval '1 hour')"
+            ev_ctx = dict(ctx)
+            if ctx.get("prospect_id") and i < len(hours) - 1 and cat == "email":      # le même souci sur d'autres fiches
+                ev_ctx["prospect_id"] = str(others[i % len(others)])
+            ev_crumbs = [{"at": None, "level": lvl, "logger": lg, "message": m} for lg, lvl, m in bc]
+            cur.execute(f"INSERT INTO error_log_days (log_id, day, n) VALUES (%s, ({at_s} AT TIME ZONE 'Europe/Paris')::date, 1) "
+                        "ON CONFLICT (log_id, day) DO UPDATE SET n = error_log_days.n + 1", [lid])
+            if i >= len(hours) - errorlog.MAX_EVENTS:
+                cur.execute(f"INSERT INTO error_log_events (log_id, at, message, context, breadcrumbs, http, env, detail) "
+                            f"VALUES (%s, {at_s}, %s, %s, %s, %s, %s, %s)",
+                            [lid, msg, json.dumps(ev_ctx), json.dumps(ev_crumbs),
+                             json.dumps(pick(http, msg)) if pick(http, msg) else None,
+                             json.dumps({"service": "worker" if source == "robot" else "api", "version": "d3m0f1t",
+                                         "region": "europe-west4", "python": "3.12.7", "host": "demo-7f9c",
+                                         "uptime_s": int(3600 * (5 + i))}), detail])
+        # horodatage du fil d'Ariane : quelques secondes avant chaque occurrence
+        cur.execute("""UPDATE error_log_events e SET breadcrumbs = (
+                         SELECT COALESCE(jsonb_agg(b || jsonb_build_object('at', to_char((e.at - (cnt - ord) * interval '7 seconds')
+                                AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"+00:00"')) ORDER BY ord), '[]'::jsonb)
+                         FROM jsonb_array_elements(e.breadcrumbs) WITH ORDINALITY AS t(b, ord),
+                              LATERAL (SELECT jsonb_array_length(e.breadcrumbs) + 1 AS cnt) c)
+                       WHERE log_id = %s""", [lid])
 
 
 # ── Messageries Unipile (comptes et échanges fictifs, aucun appel réseau) ──────

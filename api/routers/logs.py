@@ -13,8 +13,9 @@ import re
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Literal, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
@@ -27,18 +28,20 @@ router = APIRouter()
 
 WORKER_ONLINE_SECONDS = 180            # même seuil que Réglages (api/routers/settings.py)
 PERIODS = {"24h": 1, "7j": 7, "30j": 30}
+PARIS = ZoneInfo("Europe/Paris")
 _purged_at = 0.0
 
 
 # ── Écriture côté API ─────────────────────────────────────────────────────────
 
 def record(level: str, category: str, message: str, detail: str | None = None, context: dict | None = None,
-           base_message: str | None = None, exc_type: str = "") -> None:
+           base_message: str | None = None, exc_type: str = "", location: str | None = None,
+           http: dict | None = None) -> None:
     """Ajoute (ou incrémente) une entrée du journal. Ne lève jamais : une base indisponible ne change pas la réponse."""
     global _purged_at
     try:
         entry = errorlog.make_entry("api", level, category, message, detail, context, exc_type=exc_type,
-                                    base_message=base_message)
+                                    base_message=base_message, location=location, http=http)
         with cursor() as cur:
             errorlog.write(cur, entry)
             if time.time() - _purged_at > 3600:
@@ -58,16 +61,53 @@ def route_category(path: str) -> str:
     return next((c for prefix, c in ROUTE_CATEGORIES if path.startswith(prefix)), "api")
 
 
+def _client(ua: str) -> str | None:
+    """« Chrome · Android » : navigateur et système, sans le reste de l'en-tête User-Agent."""
+    if not ua:
+        return None
+    browser = next((n for k, n in (("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("CriOS", "Chrome"),
+                                   ("Chrome/", "Chrome"), ("Safari/", "Safari"), ("curl/", "curl"),
+                                   ("python", "Python"), ("testclient", "Test")) if k.lower() in ua.lower()), None)
+    system = next((n for k, n in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Mac OS", "Mac"),
+                                  ("Windows", "Windows"), ("Linux", "Linux")) if k in ua), None)
+    return " · ".join(x for x in (browser, system) if x) or ua[:60]
+
+
+def _headers(scope: dict) -> dict:
+    return {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
+
+
 def record_exception(scope: dict, exc: BaseException) -> None:
-    route = scope.get("route")
-    path = getattr(route, "path", None) or scope.get("path") or "?"     # modèle de route : /api/brands/{prospect_id}
-    method = scope.get("method", "?")
-    short = (str(exc).strip().splitlines() or [""])[0][:200]
-    base = f"Erreur serveur sur {method} {path}"
-    detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-    record("error", route_category(path), f"{base} : {type(exc).__name__}{f' ({short})' if short else ''}", detail,
-           {"route": path, "method": method, **({"demo": True} if is_demo() else {})},
-           base_message=base, exc_type=type(exc).__name__)
+    """Erreur 500 : route, adresse appelée, noms des paramètres (jamais leurs valeurs ni le corps), durée, appareil."""
+    try:
+        route = scope.get("route")
+        path = getattr(route, "path", None) or scope.get("path") or "?"     # modèle de route : /api/brands/{prospect_id}
+        method = scope.get("method", "?")
+        short = (str(exc).strip().splitlines() or [""])[0][:200]
+        base = f"Erreur serveur sur {method} {path}"
+        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        h = _headers(scope)
+        query = scope.get("query_string") or b""
+        params = sorted({kv.split("=")[0] for kv in query.decode("latin-1").split("&") if kv})
+        started = scope.get("fitted_started")
+        ctx = {"route": path, "method": method, "path": scope.get("path"),
+               "params": params or None, "path_params": sorted((scope.get("path_params") or {}).keys()) or None,
+               "duration_ms": round((time.monotonic() - started) * 1000) if started else None,
+               "client": _client(h.get("user-agent", "")), "page": _page(h.get("referer")),
+               "request_id": scope.get("fitted_request_id"), "demo": True if is_demo() else None}
+        record("error", route_category(path), f"{base} : {type(exc).__name__}{f' ({short})' if short else ''}", detail,
+               {k: v for k, v in ctx.items() if v is not None}, base_message=base, exc_type=type(exc).__name__,
+               location=errorlog.location(exc), http=errorlog.http_info(exc))
+    except Exception:
+        pass
+
+
+def _page(referer: str | None) -> str | None:
+    """Page du CRM d'où venait l'action (chemin seul, sans l'adresse du site ni les paramètres)."""
+    if not referer:
+        return None
+    m = re.match(r"https?://[^/]+(/[^?#]*)", referer)
+    return m.group(1)[:120] if m else None
 
 
 class ErrorCapture:
@@ -79,6 +119,8 @@ class ErrorCapture:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        scope["fitted_started"] = time.monotonic()
+        scope["fitted_request_id"] = uuid4().hex[:8]
         try:
             await self.app(scope, receive, send)
         except Exception as exc:
@@ -97,94 +139,157 @@ S = {"mail": ("Ouvrir Réglages → Boîte mail", "/settings#mail"),
      "contracts": ("Ouvrir les contrats", "/contracts"),
      "forms": ("Ouvrir les formulaires", "/forms")}
 
-# (catégories concernées ou None pour toutes, motif cherché dans le message et le détail, conseil, réglage)
+# (catégories concernées ou None pour toutes, motif cherché dans le message et le détail,
+#  ce qui s'est passé, conséquence, que faire, réglage à ouvrir)
 ADVICE = [
     (("webhook",), r"secret|refusé|invalide",
-     "Unipile a appelé le CRM avec un mauvais secret. Réenregistre les clés Unipile dans Réglages → Messageries : le "
-     "CRM recrée ses webhooks avec le bon secret. Si les appels viennent d'ailleurs, ce n'est pas grave : ils sont refusés.",
-     "dm"),
+     "Un appel est arrivé sur l'adresse de webhook Unipile du CRM sans le bon secret : le CRM l'a refusé.",
+     "Si l'appel venait bien d'Unipile, ses nouveaux messages ou changements de compte n'arrivent plus en direct. Le "
+     "robot les rattrape quand même en interrogeant Unipile toutes les 10 minutes.",
+     "Réenregistre les clés Unipile dans Réglages → Messageries : le CRM recrée ses webhooks avec le bon secret. Si les "
+     "appels viennent d'ailleurs, ce n'est pas grave : ils sont refusés.", "dm"),
     (None, r"mot de passe d.application|application-specific password|5\.7\.9|534[ -]5|webloginrequired",
-     "Gmail refuse le mot de passe habituel. Crée un « mot de passe d'application » (compte Google → Sécurité → "
-     "Validation en deux étapes → Mots de passe des applications), puis reconnecte la boîte avec ce code de 16 lettres. "
-     "Le plus simple reste « Connecter Gmail ».", "mail"),
+     "Gmail a refusé la connexion avec le mot de passe habituel du compte : il exige un mot de passe d'application.",
+     "Aucun email ne part de cette boîte et ses réponses ne sont plus relevées. Les envois prévus attendent, rien n'est perdu.",
+     "Crée un « mot de passe d'application » (compte Google → Sécurité → Validation en deux étapes → Mots de passe des "
+     "applications), puis reconnecte la boîte avec ce code de 16 lettres. Le plus simple reste « Connecter Gmail ».", "mail"),
     (("email",), r"invalid_grant|token has been expired or revoked|révoqu|déconnect|reconnect",
-     "L'accès à la boîte mail a été retiré (mot de passe changé, accès révoqué dans le compte Google). Reconnecte la "
-     "boîte : les envois reprennent tout seuls ensuite.", "mail"),
+     "Google a retiré l'accès du CRM à la boîte mail (mot de passe changé, accès révoqué ou connexion expirée).",
+     "La boîte n'envoie plus et ses réponses ne sont plus relevées. Les envois prévus attendent, rien n'est perdu.",
+     "Reconnecte la boîte : les envois reprennent tout seuls ensuite.", "mail"),
     (("email",), r"identifiants refusés|authentication failed|auth|535|username and password not accepted|login",
-     "Le serveur refuse l'identifiant ou le mot de passe de la boîte. Vérifie-les puis reconnecte la boîte. Avec Gmail, "
-     "il faut un mot de passe d'application (ou « Connecter Gmail »).", "mail"),
+     "Le serveur mail a refusé l'identifiant ou le mot de passe de la boîte.",
+     "Les envois de cette boîte sont en pause et ses réponses ne sont plus relevées. Les emails prévus attendent.",
+     "Vérifie l'adresse et le mot de passe puis reconnecte la boîte. Avec Gmail, il faut un mot de passe d'application "
+     "(ou « Connecter Gmail »).", "mail"),
     (("email",), r"spf|dkim|dmarc|blocked|bloqu|spam|5\.7\.1|550 5\.7",
-     "Les emails sont refusés comme indésirables. Vérifie les enregistrements SPF, DKIM et DMARC du domaine d'envoi "
-     "(un test sur mail-tester.com aide), baisse la limite d'envois par jour et évite les liens raccourcis. "
-     "Les envois reprennent tout seuls après la pause.", "mail"),
+     "Le serveur du destinataire (ou celui d'envoi) a rejeté des emails comme indésirables.",
+     "Les envois de la boîte sont suspendus 24 h par précaution, pour protéger la réputation du domaine.",
+     "Vérifie les enregistrements SPF, DKIM et DMARC du domaine d'envoi (un test sur mail-tester.com aide), baisse la "
+     "limite d'envois par jour et évite les liens raccourcis. Les envois reprennent tout seuls après la pause.", "mail"),
     (("email",), r"quota|limit|421|452|4\.5\.3|too many|rate",
-     "La boîte a atteint sa limite d'envoi du fournisseur. Rien à faire : les envois reprennent tout seuls après la "
-     "pause. Si ça revient souvent, baisse la limite par jour de la boîte.", "mail"),
+     "La boîte a atteint la limite d'envoi fixée par son fournisseur (Gmail, Outlook…).",
+     "Les envois de cette boîte attendent la fin de la pause. Les autres boîtes continuent.",
+     "Rien à faire : les envois reprennent tout seuls après la pause. Si ça revient souvent, baisse la limite par jour "
+     "de la boîte.", "mail"),
     (("email",), r"trois adresses refusées|rebond|adresse (inconnue|rejetée|invalide)|user unknown|550|5\.1\.1|no such user",
-     "Adresse qui n'existe pas : rien à faire, le prospect est mis dans la liste d'exclusion et ses relances s'arrêtent. "
-     "Si plusieurs adresses sont refusées d'affilée, vérifie la qualité de la dernière recherche.", "search"),
+     "Le serveur du destinataire a répondu que l'adresse n'existe pas.",
+     "Ce prospect ne recevra pas l'email : il est mis dans la liste d'exclusion et ses relances s'arrêtent. Après trois "
+     "refus d'affilée, la boîte est mise en pause 1 h par précaution.",
+     "Rien à faire pour ce prospect. Si plusieurs adresses sont refusées d'affilée, vérifie la qualité de la dernière "
+     "recherche.", "search"),
     (("email",), r"codec|encode|unicode|non ascii|retour à la ligne|mal formée",
-     "L'adresse ou le nom du destinataire contient un caractère que l'envoi n'accepte pas (accent dans l'adresse, retour "
-     "à la ligne dans le nom). Ouvre la fiche, corrige l'adresse ou le nom : les autres envois ne sont pas bloqués.", None),
+     "L'email n'a pas pu être préparé : l'adresse ou le nom du destinataire contient un caractère que l'envoi n'accepte "
+     "pas (accent dans l'adresse, retour à la ligne dans le nom).",
+     "Cet email n'est pas parti. Les autres envois continuent normalement.",
+     "Ouvre la fiche concernée (lien dans Contexte), corrige l'adresse ou le nom, puis relance l'étape.", None),
     (("email",), r"serveur d.envoi impossible|smtp.*(bloqu|refus)|railway bloque",
-     "Railway bloque l'envoi SMTP hors offre Pro. Connecte plutôt la boîte avec « Connecter Gmail ».", "mail"),
+     "Le CRM n'arrive pas à joindre le serveur d'envoi SMTP : Railway bloque ces connexions hors offre Pro.",
+     "Aucun email ne part par cette boîte tant qu'elle passe par SMTP.",
+     "Connecte plutôt la boîte avec « Connecter Gmail » (pas de SMTP).", "mail"),
     (("email",), r"imap|lecture de la boîte|relevé",
-     "La lecture des emails reçus a échoué. Vérifie que l'accès IMAP est activé (Gmail → Paramètres → Transfert et "
-     "POP/IMAP) et que la boîte est toujours connectée. Le robot réessaie toutes les 10 minutes.", "mail"),
+     "La lecture des emails reçus s'est arrêtée en cours de route.",
+     "Les réponses arrivées depuis ne sont pas encore dans l'inbox ; les envois ne sont pas touchés. Le robot reprend là "
+     "où il s'est arrêté au prochain passage (toutes les 10 minutes).",
+     "Si ça dure, vérifie que l'accès IMAP est activé (Gmail → Paramètres → Transfert et POP/IMAP) et que la boîte est "
+     "toujours connectée.", "mail"),
     (("unipile", "linkedin", "whatsapp", "dm", "webhook"), r"reconnect|credentials|disconnected|permissions|stopped",
-     "Le compte connecté par Unipile doit être reconnecté (mot de passe changé, session expirée ou vérification "
-     "demandée). Ouvre Réglages → Messageries et clique sur « Reconnecter » : ses envois reprennent ensuite.", "dm"),
+     "Le compte connecté par Unipile n'est plus utilisable : mot de passe changé, session expirée ou vérification demandée "
+     "par le réseau.",
+     "Les messages de ce compte sont en pause et ses nouvelles réponses n'arrivent plus. Les autres comptes continuent.",
+     "Ouvre Réglages → Messageries et clique sur « Reconnecter » : ses envois reprennent ensuite.", "dm"),
     (("dm",), r"challenge|checkpoint|login_required|vérification|feedback_required|spam",
-     "Instagram demande une vérification au compte d'envoi. Ouvre l'appli Instagram avec ce compte, valide la "
-     "vérification, puis laisse la pause se terminer : les DM reprennent tout seuls.", "dm"),
+     "Instagram a demandé une vérification au compte d'envoi (activité jugée inhabituelle).",
+     "Les DM Instagram sont en pause quelques heures pour protéger le compte. Les messages prévus attendent.",
+     "Ouvre l'appli Instagram avec ce compte, valide la vérification, puis laisse la pause se terminer : les DM "
+     "reprennent tout seuls.", "dm"),
     (None, r"apify|budgeterror|plafond (journalier|de dépense)",
-     "Le plafond de dépense Apify du jour est atteint : les recherches TikTok reprennent demain. Si besoin, augmente le "
-     "plafond dans Réglages → Outils de recherche.", "tools"),
+     "Le plafond de dépense Apify du jour est atteint (ou le crédit Apify est épuisé).",
+     "Les recherches TikTok sont arrêtées jusqu'à demain. Les autres sources continuent.",
+     "Attends demain, ou augmente le plafond dans Réglages → Outils de recherche (et vérifie le crédit sur Apify).", "tools"),
     (("ia",), r"quota|429|rate|limit|too many",
-     "Le fournisseur d'IA gratuite a atteint son quota : le robot passe au suivant tout seul. Si tous sont en pause, "
-     "ajoute la clé d'un autre fournisseur dans Réglages → Outils de recherche.", "tools"),
+     "Le fournisseur d'IA gratuite a refusé la demande : quota atteint.",
+     "Aucune : le robot passe tout seul au fournisseur suivant. Les analyses peuvent juste prendre un peu plus de temps.",
+     "Rien à faire. Si tous les fournisseurs sont en pause, ajoute la clé d'un autre fournisseur dans Réglages → Outils "
+     "de recherche.", "tools"),
     (None, r"clé .*(refusée|invalide)|invalid api key|api key not valid|unauthorized|\b401\b|\b403\b|forbidden|invalid token",
-     "La clé d'accès du service est refusée. Vérifie-la (copiée sans espace, compte actif, crédit restant) ou "
-     "régénère-la chez le fournisseur, puis enregistre-la à nouveau dans les réglages.", "tools"),
+     "Le service externe a refusé la clé d'accès enregistrée dans le CRM.",
+     "Tout ce qui passe par ce service est arrêté (recherches, enrichissement ou analyses selon le service).",
+     "Vérifie la clé (copiée sans espace, compte actif, crédit restant) ou régénère-la chez le fournisseur, puis "
+     "enregistre-la à nouveau dans les réglages.", "tools"),
     (("recherche", "enrichissement"), r"quota|429|crédit|credit|payment|402|limit",
-     "Le quota ou le crédit de l'outil de recherche est épuisé. Attends demain ou recharge le compte chez le "
-     "fournisseur (HikerAPI, Outscraper, Apify), puis relance la recherche.", "tools"),
+     "L'outil de recherche a refusé la demande : quota du jour ou crédit épuisé.",
+     "La recherche en cours s'est arrêtée là : les prospects déjà trouvés sont gardés.",
+     "Attends demain ou recharge le compte chez le fournisseur (HikerAPI, Outscraper, Apify), puis relance la recherche.",
+     "tools"),
     (None, r"interrompu par un redémarrage",
-     "Le robot a redémarré pendant la tâche (nouveau déploiement, manque de mémoire). Relance-la dans Réglages → "
-     "Automatisations. Si ça se répète, regarde la mémoire du service worker sur Railway.", "auto"),
+     "Le robot a redémarré pendant la tâche (nouveau déploiement ou manque de mémoire).",
+     "La tâche ne s'est pas terminée. Les tâches programmées repartent toutes seules ; une tâche lancée à la main, non.",
+     "Relance-la dans Réglages → Automatisations. Si ça se répète, regarde la mémoire du service worker sur Railway.",
+     "auto"),
     (("base",), r".",
-     "La base de données n'a pas répondu. Vérifie que le service Postgres tourne sur Railway et qu'il reste de la "
-     "place. Si ça ne s'est produit qu'une fois, marque l'erreur comme résolue.", None),
+     "La base de données n'a pas répondu à temps (redémarrage, saturation ou coupure réseau).",
+     "Ce que faisait le robot à ce moment n'a pas abouti ; il réessaie au passage suivant.",
+     "Vérifie que le service Postgres tourne sur Railway et qu'il reste de la place. Si ça ne s'est produit qu'une fois, "
+     "marque l'erreur comme résolue.", None),
     (None, r"timeout|timed out|injoignable|connecterror|connection (reset|refused|aborted)|temporarily|503|502|504",
-     "Le service externe n'a pas répondu à temps. Rien à faire en général : le robot réessaie tout seul. Si l'erreur "
-     "revient pendant plus d'une journée, vérifie l'état du service ou ta connexion.", None),
+     "Le service externe n'a pas répondu à temps ou a coupé la connexion.",
+     "L'action a été reportée, rien n'est perdu : le robot réessaie tout seul.",
+     "Rien à faire en général. Si l'erreur revient pendant plus d'une journée, vérifie l'état du service ou ta connexion.",
+     None),
 ]
 DEFAULT_ADVICE = {
-    "email": ("Vérifie que la boîte mail est connectée et pas en pause. Les envois ratés sont réessayés automatiquement.", "mail"),
-    "dm": ("Vérifie l'état du compte Instagram dans Réglages → Messageries.", "dm"),
-    "linkedin": ("Vérifie l'état du compte LinkedIn dans Réglages → Messageries.", "dm"),
-    "whatsapp": ("Vérifie l'état du compte WhatsApp dans Réglages → Messageries.", "dm"),
-    "unipile": ("Vérifie les clés Unipile et l'état des comptes dans Réglages → Messageries.", "dm"),
-    "recherche": ("Vérifie les clés des outils de recherche, puis relance la recherche.", "search"),
-    "enrichissement": ("Rien d'urgent : l'analyse des fiches reprendra au prochain passage du robot.", None),
-    "ia": ("Rien d'urgent : le robot change de fournisseur d'IA tout seul. Vérifie les clés si ça dure.", "tools"),
-    "contrats": ("Vérifie que la boîte mail est connectée : les emails de contrat partent par elle.", "contracts"),
-    "formulaires": ("Ouvre le formulaire concerné et vérifie ses liens.", "forms"),
-    "webhook": ("Vérifie la configuration des webhooks dans Réglages → Messageries.", "dm"),
-    "api": ("C'est un bug du CRM. Copie le détail technique et envoie-le à la personne qui maintient le CRM.", None),
-    "systeme": ("Si ça se répète, copie le détail technique et envoie-le à la personne qui maintient le CRM.", None),
+    "email": ("Un envoi ou une lecture d'email a échoué.", "Les envois ratés sont réessayés automatiquement.",
+              "Vérifie que la boîte mail est connectée et pas en pause.", "mail"),
+    "dm": ("Un DM Instagram n'a pas pu être envoyé ou lu.", "Le DM concerné est reporté ; les autres continuent.",
+           "Vérifie l'état du compte Instagram dans Réglages → Messageries.", "dm"),
+    "linkedin": ("Une action LinkedIn (invitation, message, lecture) a échoué.", "L'action concernée est reportée.",
+                 "Vérifie l'état du compte LinkedIn dans Réglages → Messageries.", "dm"),
+    "whatsapp": ("Un message WhatsApp n'a pas pu être envoyé ou lu.", "Le message concerné est reporté.",
+                 "Vérifie l'état du compte WhatsApp dans Réglages → Messageries.", "dm"),
+    "unipile": ("Un échange avec Unipile (LinkedIn, Instagram, WhatsApp) a échoué.", "L'action concernée est reportée.",
+                "Vérifie les clés Unipile et l'état des comptes dans Réglages → Messageries.", "dm"),
+    "recherche": ("Une recherche de prospects a rencontré un problème.",
+                  "La recherche s'est arrêtée là ; les prospects déjà trouvés sont gardés.",
+                  "Vérifie les clés des outils de recherche, puis relance la recherche.", "search"),
+    "enrichissement": ("L'analyse automatique des fiches (site, Instagram, liens) a rencontré un problème.",
+                       "Quelques fiches restent moins complètes pour l'instant.",
+                       "Rien d'urgent : l'analyse reprendra au prochain passage du robot.", None),
+    "ia": ("Une analyse par l'IA a échoué.", "Le robot change de fournisseur d'IA tout seul.",
+           "Rien d'urgent. Vérifie les clés si ça dure.", "tools"),
+    "contrats": ("Un email de contrat (envoi, rappel, code de signature) n'est pas parti.",
+                 "Le signataire n'a pas reçu ce message ; le robot réessaie.",
+                 "Vérifie que la boîte mail est connectée : les emails de contrat partent par elle.", "contracts"),
+    "formulaires": ("Un lien de formulaire n'a pas pu être créé ou lu.",
+                    "Le message part sans le lien personnel, ou le formulaire n'est pas rattaché.",
+                    "Ouvre le formulaire concerné et vérifie qu'il est publié.", "forms"),
+    "webhook": ("Un événement reçu d'un service externe n'a pas pu être traité.",
+                "L'événement est gardé et rattrapé par l'interrogation régulière.",
+                "Vérifie la configuration des webhooks dans Réglages → Messageries.", "dm"),
+    "api": ("Le CRM a planté en répondant à une action dans l'interface (bug du CRM).",
+            "L'action demandée n'a pas abouti : tu as vu un message d'erreur à l'écran. Le reste du CRM fonctionne.",
+            "Copie le rapport complet (bouton en haut) et envoie-le à la personne qui maintient le CRM.", None),
+    "systeme": ("Le robot a rencontré un problème inattendu.",
+                "La tâche concernée s'est arrêtée ; elle repartira au prochain passage.",
+                "Si ça se répète, copie le rapport complet et envoie-le à la personne qui maintient le CRM.", None),
 }
 
 
-def advice(entry: dict) -> dict:
-    """Conseil en français selon la catégorie et le texte de l'erreur, avec le réglage à ouvrir."""
+def explain(entry: dict) -> dict:
+    """Ce qui s'est passé, conséquence, que faire (en français) et réglage à ouvrir, selon la catégorie et le texte."""
     cat = entry.get("category") or "systeme"
     text = f"{entry.get('message') or ''}\n{(entry.get('detail') or '')[-1500:]}".lower()
-    for cats, pattern, tip, where in ADVICE:
+    for cats, pattern, what, impact, tip, where in ADVICE:
         if (cats is None or cat in cats) and re.search(pattern, text):
-            return {"text": tip, "action": _action(where)}
-    tip, where = DEFAULT_ADVICE.get(cat, DEFAULT_ADVICE["systeme"])
-    return {"text": tip, "action": _action(where)}
+            return {"what": what, "impact": impact, "fix": tip, "action": _action(where)}
+    what, impact, tip, where = DEFAULT_ADVICE.get(cat, DEFAULT_ADVICE["systeme"])
+    return {"what": what, "impact": impact, "fix": tip, "action": _action(where)}
+
+
+def advice(entry: dict) -> dict:
+    """Conseil seul (texte et réglage), pour les écrans qui n'affichent que « Que faire ? »."""
+    e = explain(entry)
+    return {"text": e["fix"], "action": e["action"]}
 
 
 def _action(where):
@@ -355,14 +460,62 @@ def _where(source=None, level=None, category=None, status="open", period=None, q
     return ("WHERE " + " AND ".join(conds)) if conds else "", params
 
 
-def _row(r: dict, full: bool = False) -> dict:
-    out = {k: r[k] for k in ("id", "source", "level", "category", "message", "count", "first_seen", "last_seen",
-                             "resolved_at", "context")}
+def _row(r: dict, full: bool = False, subject: str | None = None) -> dict:
+    out = {k: r.get(k) for k in ("id", "source", "level", "category", "message", "count", "first_seen", "last_seen",
+                                 "resolved_at", "context", "exc_type", "location", "version", "first_version")}
     out["category_label"] = errorlog.CATEGORIES.get(r["category"], r["category"])
+    out["subject"] = subject
     if full:
         out["detail"] = r["detail"]
         out["advice"] = advice(r)
+        out["explain"] = explain(r)
     return out
+
+
+def _uuid(v) -> str | None:
+    try:
+        return str(UUID(str(v)))
+    except (ValueError, TypeError):
+        return None
+
+
+def _names(contexts: list[dict]) -> dict:
+    """Noms des fiches citées dans les contextes : {(kind, id): « Maison Alba » ou « @lea »} en deux requêtes."""
+    ids = {"brand": set(), "creator": set()}
+    for c in contexts:
+        if c.get("prospect_kind") in ids and _uuid(c.get("prospect_id")):
+            ids[c["prospect_kind"]].add(_uuid(c["prospect_id"]))
+    out = {}
+    if ids["brand"]:
+        for b in fetchall("SELECT id, nom FROM brands WHERE id = ANY(%s::uuid[])", [list(ids["brand"])]):
+            out[("brand", str(b["id"]))] = b["nom"]
+    if ids["creator"]:
+        for c in fetchall("SELECT id, instagram_handle, tiktok_handle FROM creators WHERE id = ANY(%s::uuid[])",
+                          [list(ids["creator"])]):
+            out[("creator", str(c["id"]))] = "@" + (c["instagram_handle"] or c["tiktok_handle"] or "?")
+    return out
+
+
+def subject(ctx: dict, names: dict) -> str | None:
+    """Ce qui est concerné, en quelques mots : fiche, boîte mail, compte, recherche, page ou tâche."""
+    ctx = ctx or {}
+    parts = []
+    name = names.get((ctx.get("prospect_kind"), _uuid(ctx.get("prospect_id")) or ""))
+    if name:
+        parts.append(name)
+    if ctx.get("mail_account"):
+        parts.append(ctx["mail_account"])
+    if ctx.get("account_name") or ctx.get("unipile_account"):
+        prov = {"LINKEDIN": "LinkedIn", "INSTAGRAM": "Instagram", "WHATSAPP": "WhatsApp"}.get(ctx.get("provider"), "")
+        parts.append(" ".join(x for x in (f"Compte {prov}".strip(), ctx.get("account_name") or ctx["unipile_account"]) if x))
+    if ctx.get("search_id") and not parts:
+        parts.append(f"Recherche {ctx.get('target') == 'creator' and 'créateurs' or 'marques'}"
+                     f"{' · ' + ctx['domaine'] if ctx.get('domaine') else ''}")
+    if ctx.get("route") and not parts:
+        parts.append(f"{ctx.get('method', '')} {ctx['route']}".strip())
+    if ctx.get("job") and not parts:
+        parts.append(f"Tâche « {errorlog.JOBS.get(ctx['job'], (ctx['job'],))[0]} »")
+    return " · ".join(parts) or None
 
 
 Source = Optional[Literal["robot", "api"]]
@@ -384,7 +537,16 @@ def list_logs(source: Source = None, level: Level = None, category: Optional[str
     for dim in ("category", "level", "source"):
         w, p = _where(**f, skip=(dim,))
         counts[dim] = {r["k"]: r["n"] for r in fetchall(f"SELECT {dim} AS k, COUNT(*) AS n FROM error_log {w} GROUP BY {dim}", p)}
-    return {"data": [_row(r) for r in rows], "total": total, "page": page, "pages": max(1, -(-total // limit)),
+    names = _names([r["context"] or {} for r in rows])
+    today = {str(r["log_id"]): r["n"] for r in fetchall(
+        "SELECT log_id, n FROM error_log_days WHERE day = (NOW() AT TIME ZONE 'Europe/Paris')::date AND log_id = ANY(%s::uuid[])",
+        [[str(r["id"]) for r in rows]])} if rows else {}
+    data = []
+    for r in rows:
+        d = _row(r, subject=subject(r["context"], names))
+        d["today"] = today.get(str(r["id"]), 0)
+        data.append(d)
+    return {"data": data, "total": total, "page": page, "pages": max(1, -(-total // limit)),
             "counts": counts, "categories": errorlog.CATEGORIES}
 
 
@@ -412,12 +574,17 @@ def export(source: Source = None, level: Level = None, category: Optional[str] =
     buf = io.StringIO()
     out = csv.writer(buf, delimiter=";")
     out.writerow(["Dernière fois", "Première fois", "Occurrences", "Niveau", "Catégorie", "Source", "Message",
+                  "Concerné", "Ce qui s'est passé", "Que faire", "Emplacement", "Type d'erreur", "Version",
                   "Résolue le", "Contexte", "Détail technique"])
+    names = _names([r["context"] or {} for r in rows])
     for r in rows:
+        e = explain(r)
         out.writerow([_iso(r["last_seen"]), _iso(r["first_seen"]), r["count"],
                       "Erreur" if r["level"] == "error" else "Avertissement",
                       errorlog.CATEGORIES.get(r["category"], r["category"]), "Robot" if r["source"] == "robot" else "API",
-                      r["message"], _iso(r["resolved_at"]) or "", json.dumps(r["context"], ensure_ascii=False, default=str),
+                      r["message"], subject(r["context"], names) or "", e["what"], e["fix"], r.get("location") or "",
+                      r.get("exc_type") or "", r.get("version") or "",
+                      _iso(r["resolved_at"]) or "", json.dumps(r["context"], ensure_ascii=False, default=str),
                       (r["detail"] or "")[-2000:]])
     return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="journal-erreurs-fitted.csv"'})
@@ -486,10 +653,95 @@ def _links(ctx: dict) -> list[dict]:
     return links
 
 
+_FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in ([^\n]+)\n(?:[ \t]{4,}(\S[^\n]*)\n)?', re.M)
+
+
+def _frame_path(path: str) -> tuple[str, bool]:
+    """Chemin lisible et « code du CRM ? » (sinon bibliothèque ou Python)."""
+    m = re.search(r"(?:site|dist)-packages/(.+)$", path)
+    if m:
+        return m.group(1), False
+    if re.search(r"/lib/python3\.\d+/", path) or path.startswith("<"):
+        return re.sub(r"^.*/lib/python3\.\d+/", "", path), False
+    for root in ("/app/", "/api/", "/worker/"):
+        if root in path:
+            return path.rsplit(root, 1)[1], True
+    return "/".join(path.split("/")[-2:]), True
+
+
+def frames(detail: str | None) -> list[dict]:
+    """Lignes de la trace, de l'appel le plus ancien au plus récent ; app=True pour le code du CRM."""
+    out = []
+    for m in _FRAME.finditer(detail or ""):
+        file, app = _frame_path(m.group(1))
+        out.append({"file": file, "line": int(m.group(2)), "fn": m.group(3).strip(), "code": (m.group(4) or "").strip(),
+                    "app": app})
+    return out
+
+
+def exceptions(detail: str | None) -> list[str]:
+    """Exceptions de la trace (« KeyError: 'score' »), la cause d'abord quand il y en a plusieurs."""
+    out = []
+    for line in (detail or "").splitlines():
+        if line and not line[0].isspace() and not line.startswith(("Traceback", "During handling", "The above exception",
+                                                                    "Stack (most recent")) and ":" in line[:120]:
+            out.append(line.strip()[:400])
+    return out
+
+
+def _days(log_id) -> list[dict]:
+    rows = {r["day"].isoformat(): r["n"] for r in fetchall(
+        "SELECT day, n FROM error_log_days WHERE log_id = %s AND day > (NOW() AT TIME ZONE 'Europe/Paris')::date - 14",
+        [str(log_id)])}
+    today = datetime.now(timezone.utc).astimezone(PARIS).date()
+    return [{"day": d.isoformat(), "n": rows.get(d.isoformat(), 0)}
+            for d in (today - timedelta(days=i) for i in range(13, -1, -1))]
+
+
+def _related(r: dict) -> list[dict]:
+    """Autres erreurs non résolues sur la même fiche, la même boîte ou le même compte (7 derniers jours)."""
+    ctx = r["context"] or {}
+    keys = [(k, ctx[k]) for k in ("prospect_id", "mail_account", "unipile_account", "search_id") if ctx.get(k)]
+    if not keys:
+        return []
+    cond = " OR ".join("context->>%s = %s" for _ in keys)
+    rows = fetchall(f"SELECT id, level, category, message, count, last_seen FROM error_log WHERE id <> %s AND resolved_at IS NULL "
+                    f"AND last_seen >= NOW() - interval '7 days' AND ({cond}) ORDER BY last_seen DESC LIMIT 5",
+                    [str(r["id"]), *[x for kv in keys for x in kv]])
+    return [{**x, "category_label": errorlog.CATEGORIES.get(x["category"], x["category"])} for x in rows]
+
+
 @router.get("/{log_id}")
 def detail(log_id: UUID):
+    """Tout ce qu'on sait d'une erreur : en clair (ce qui s'est passé, conséquence, que faire), où dans le code, la
+    réponse du service, le contexte, ce que faisait le robot juste avant, chaque occurrence récente, l'environnement."""
     r = _get(log_id)
-    return {**_row(r, full=True), "links": _links(r["context"] or {})}
+    events = fetchall("SELECT id, at, message, context, breadcrumbs, http, env, detail FROM error_log_events "
+                      "WHERE log_id = %s ORDER BY at DESC, id DESC LIMIT %s", [str(log_id), errorlog.MAX_EVENTS])
+    ctx = r["context"] or {}
+    names = _names([ctx, *[e["context"] or {} for e in events]])
+    last = events[0] if events else {}
+    days = _days(log_id)
+    span = max(1.0, ((r["last_seen"] - r["first_seen"]).total_seconds()) / 86400)
+    trace = r["detail"]
+    return {**_row(r, full=True, subject=subject(ctx, names)), "links": _links(ctx),
+            "frames": frames(trace), "exceptions": exceptions(trace),
+            "http": (last.get("http") if last else None) or ctx.get("http"),
+            "breadcrumbs": last.get("breadcrumbs") or [], "env": last.get("env") or {},
+            "days": days, "today": days[-1]["n"], "per_day": round(r["count"] / span, 1) if r["count"] > 1 else None,
+            "events": [{"id": e["id"], "at": e["at"], "message": e["message"], "context": e["context"] or {},
+                        "subject": subject(e["context"] or {}, names), "http": e["http"], "env": e["env"] or {},
+                        "breadcrumbs": e["breadcrumbs"] or [], "has_detail": bool(e["detail"])} for e in events],
+            "related": _related(r)}
+
+
+@router.get("/{log_id}/events/{event_id}")
+def event_detail(log_id: UUID, event_id: int):
+    """Trace d'une occurrence précise (elle peut différer de la dernière)."""
+    e = fetchone("SELECT * FROM error_log_events WHERE id = %s AND log_id = %s", [event_id, str(log_id)])
+    if not e:
+        raise HTTPException(404, "Occurrence introuvable")
+    return {**e, "frames": frames(e["detail"]), "exceptions": exceptions(e["detail"])}
 
 
 @router.post("/{log_id}/resolve")

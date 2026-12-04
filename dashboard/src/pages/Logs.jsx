@@ -1,38 +1,41 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useProspect } from '../components/prospect-context'
 import { StatePill, errText } from '../components/settings/common'
-import { Alert, CopyButton, Modal, Notice, Page, PageHeader, Pagination, Seg, Spinner, fmtDate, fmtInt, timeAgo, useDebounced } from '../components/ui'
+import { Alert, Notice, Page, PageHeader, Pagination, Seg, Spinner, fmtDate, fmtInt, timeAgo, useDebounced } from '../components/ui'
+import { LEVEL, LevelBadge, SOURCE } from '../components/logs/common'
 import { logsApi } from '../lib/logs-api'
 
 /**
  * Journal d'erreurs : état du robot, alertes en cours (pauses, tâches et envois en échec), puis les erreurs et
  * avertissements du robot et de l'API, regroupés (une ligne par erreur, avec son nombre d'occurrences).
- * Un clic ouvre le détail : contexte, détail technique et « Que faire ? ».
+ * Un clic ouvre la page de l'erreur (/logs/:id). Les filtres sont dans l'adresse : le retour depuis le détail les garde.
  */
 const PERIODS = [['24h', '24 h'], ['7j', '7 j'], ['30j', '30 j']]
 const STATUSES = [['open', 'Non résolues'], ['resolved', 'Résolues'], ['all', 'Toutes']]
-const LEVEL = {
-  error:   { label: 'Erreur', cls: 'bg-red/15 text-red', dot: 'bg-red' },
-  warning: { label: 'Avertissement', short: 'Avert.', cls: 'bg-amber/15 text-amber', dot: 'bg-amber' },
-}
-const SOURCE = { robot: 'Robot', api: 'API' }
 const LIMIT = 25
+const DEFAULTS = { period: '7j', level: '', category: '', source: '', status: 'open', page: '1' }
 
 export default function Logs() {
-  const [period, setPeriod]     = useState('7j')
-  const [level, setLevel]       = useState('')
-  const [category, setCategory] = useState('')
-  const [source, setSource]     = useState('')
-  const [status, setStatus]     = useState('open')
-  const [q, setQ]               = useState('')
-  const [page, setPage]         = useState(1)
+  const [sp, setSp] = useSearchParams()
+  const get = (k) => sp.get(k) ?? DEFAULTS[k]
+  const set = (k) => (v) => setSp(prev => {
+    const n = new URLSearchParams(prev)
+    if (v === DEFAULTS[k] || v === '') n.delete(k); else n.set(k, v)
+    if (k !== 'page') n.delete('page')                       // nouveau filtre : retour à la première page
+    return n
+  }, { replace: true })
+  const period = get('period'), level = get('level'), category = get('category'), source = get('source')
+  const status = get('status'), page = Number(get('page')) || 1
+  const [setPeriod, setLevel, setCategory, setSource, setStatus] = ['period', 'level', 'category', 'source', 'status'].map(set)
+  const setPage = (p) => set('page')(String(p))
+  const [q, setQ]               = useState(sp.get('q') || '')
   const [list, setList]         = useState(null)
   const [error, setError]       = useState('')
-  const [openId, setOpenId]     = useState(null)
   const [flash, setFlash]       = useState('')
   const query = useDebounced(q.trim(), 300)
   const filters = { period, level, category, source, status, q: query }
+  useEffect(() => { if (query !== (sp.get('q') || '')) set('q')(query) }, [query])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(() => {
     logsApi.list({ period, level, category, source, status, q: query, page, limit: LIMIT })
@@ -40,7 +43,6 @@ export default function Logs() {
       .catch(e => setError(errText(e)))
   }, [period, level, category, source, status, query, page])
   useEffect(load, [load])
-  useEffect(() => { setPage(1) }, [period, level, category, source, status, query])
 
   async function resolveAll() {
     const n = list?.total || 0
@@ -114,14 +116,13 @@ export default function Logs() {
               {status === 'open' && <button type="button" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0" onClick={resolveAll}>Tout marquer comme résolu</button>}
             </div>
             <ul className="space-y-2">
-              {list.data.map(e => <Row key={e.id} e={e} onOpen={() => setOpenId(e.id)} />)}
+              {list.data.map(e => <Row key={e.id} e={e} />)}
             </ul>
             <Pagination page={page} pages={list.pages} onChange={setPage} />
           </>
         )}
       </section>
 
-      {openId && <Detail id={openId} onClose={() => setOpenId(null)} onChanged={() => { load(); window.dispatchEvent(new Event('fitted:logs')) }} />}
     </Page>
   )
 }
@@ -217,147 +218,27 @@ function AlertRow({ a }) {
 
 /* ───────── Liste ───────── */
 
-function LevelBadge({ level, short = false }) {
-  const l = LEVEL[level] || LEVEL.error
-  return <span className={`badge ${l.cls}`}>{short && l.short ? l.short : l.label}</span>
-}
-
-function Row({ e, onOpen }) {
+function Row({ e }) {
   return (
     <li>
-      <button type="button" onClick={onOpen}
+      <Link to={`/logs/${e.id}`} state={{ fromList: true }}
         className="card2 w-full text-left p-3.5 sm:p-4 hover:border-white/20 transition-colors flex flex-col gap-2 min-w-0">
         <span className="flex flex-wrap items-center gap-1.5">
           <LevelBadge level={e.level} short />
           <span className="chip">{e.category_label}</span>
           {e.count > 1 && <span className="badge bg-white/8 text-tx" title={`${e.count} occurrences`}>× {fmtInt(e.count)}</span>}
+          {e.today > 0 && e.count > 1 && <span className="badge bg-white/8 text-tx2">{fmtInt(e.today)} aujourd’hui</span>}
           {e.resolved_at && <span className="badge bg-green/15 text-green">Résolue</span>}
         </span>
         <span className="text-sm text-tx break-words line-clamp-2">{e.message}</span>
+        {e.subject && <span className="text-[13px] text-tx2 break-words line-clamp-1">{e.subject}</span>}
         <span className="text-xs text-tx3 flex flex-wrap gap-x-3 gap-y-0.5">
           <span>Dernière fois {timeAgo(e.last_seen)}</span>
           {e.count > 1 && <span>Première fois le {fmtDate(e.first_seen, true)}</span>}
           <span>{SOURCE[e.source] || e.source}</span>
+          {e.location && <span className="font-mono truncate max-w-full">{e.location}</span>}
         </span>
-      </button>
+      </Link>
     </li>
-  )
-}
-
-/* ───────── Détail ───────── */
-
-const CONTEXT_LABELS = {
-  prospect_kind: 'Type de fiche', prospect_id: 'Fiche', sequence_id: 'Séquence', prospect_sequence_id: 'Inscription',
-  mail_account: 'Boîte mail', mail_account_id: 'Boîte mail (identifiant)', unipile_account: 'Compte Unipile',
-  account_name: 'Nom du compte', provider: 'Réseau', channel: 'Canal', job: 'Tâche', search_id: 'Recherche',
-  message_id: 'Message', route: 'Route', method: 'Méthode', state: 'État', logger: 'Module', where: 'Emplacement',
-  contract_id: 'Contrat', contract_mail_id: 'Email de contrat', unipile_event: 'Événement Unipile', event_kind: 'Type d’événement',
-  paused_minutes: 'Pause (minutes)', target: 'Cible', domaine: 'Domaine', demo: 'Mode démo',
-}
-
-function Detail({ id, onClose, onChanged }) {
-  const { open } = useProspect()
-  const [e, setE] = useState(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => { logsApi.get(id).then(setE).catch(err => setError(errText(err))) }, [id])
-
-  async function toggle() {
-    setBusy(true)
-    try {
-      const r = e.resolved_at ? await logsApi.reopen(id) : await logsApi.resolve(id)
-      setE(x => ({ ...x, resolved_at: r.resolved_at }))
-      onChanged()
-      if (r.resolved_at) onClose()
-    } catch (err) { setError(errText(err)) } finally { setBusy(false) }
-  }
-
-  const ctx = e?.context || {}
-  const copy = e ? [e.message, '', `Catégorie : ${e.category_label} · ${SOURCE[e.source] || e.source} · ${e.count} fois`,
-    `Première fois : ${e.first_seen} · Dernière fois : ${e.last_seen}`, '', `Contexte : ${JSON.stringify(ctx, null, 2)}`,
-    ...(e.detail ? ['', e.detail] : [])].join('\n') : ''
-
-  return (
-    <Modal title={e ? e.category_label : 'Détail'} onClose={onClose} width="max-w-2xl"
-      footer={e && <>
-        <button type="button" className="btn-ghost" onClick={onClose}>Fermer</button>
-        <button type="button" className={e.resolved_at ? 'btn-ghost' : 'btn-blue'} onClick={toggle} disabled={busy}>
-          {busy && <Spinner />}{e.resolved_at ? 'Rouvrir' : 'Marquer comme résolu'}
-        </button>
-      </>}>
-      {error && <Alert tone="error">{error}</Alert>}
-      {!e && !error && <p className="flex items-center gap-2 text-sm text-tx3"><Spinner /> Chargement…</p>}
-      {e && <>
-        <div className="space-y-2">
-          <p className="flex flex-wrap items-center gap-1.5">
-            <LevelBadge level={e.level} />
-            {e.resolved_at && <span className="badge bg-green/15 text-green">Résolue le {fmtDate(e.resolved_at, true)}</span>}
-          </p>
-          <p className="text-[15px] text-white font-semibold leading-snug break-words">{e.message}</p>
-        </div>
-
-        <dl className="grid grid-cols-2 gap-2 text-sm">
-          <Fact label="Occurrences">{fmtInt(e.count)}</Fact>
-          <Fact label="Source">{SOURCE[e.source] || e.source}</Fact>
-          <Fact label="Première fois">{fmtDate(e.first_seen, true)}</Fact>
-          <Fact label="Dernière fois">{fmtDate(e.last_seen, true)}</Fact>
-        </dl>
-
-        <div className="rounded-xl border border-blue/30 bg-blue/10 p-3.5 space-y-2.5">
-          <p className="text-sm font-bold text-white">Que faire ?</p>
-          <p className="text-sm text-tx leading-relaxed">{e.advice.text}</p>
-          {e.advice.action && (
-            <Link to={e.advice.action.to} onClick={onClose} className="btn-blue btn-sm min-h-[40px] sm:min-h-0 w-full sm:w-auto">{e.advice.action.label}</Link>
-          )}
-        </div>
-
-        {(e.links.length > 0 || Object.keys(ctx).length > 0) && (
-          <div className="space-y-2">
-            <p className="label">Contexte</p>
-            {e.links.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {e.links.map((l, i) => l.type === 'prospect'
-                  ? <button key={i} type="button" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0 max-w-full truncate" onClick={() => { onClose(); open(l.kind, l.id) }}>{l.label}</button>
-                  : <Link key={i} to={l.to} onClick={onClose} className="btn-ghost btn-sm min-h-[40px] sm:min-h-0 max-w-full truncate">{l.label}</Link>)}
-              </div>
-            )}
-            <dl className="card2 divide-y divide-white/5 text-[13px]">
-              {Object.entries(ctx).map(([k, v]) => (
-                <div key={k} className="px-3 py-2 flex flex-col sm:flex-row sm:gap-3 min-w-0">
-                  <dt className="text-tx3 sm:w-40 shrink-0">{CONTEXT_LABELS[k] || k}</dt>
-                  <dd className="text-tx2 font-mono text-xs break-all min-w-0">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        )}
-
-        <details className="group card2 overflow-hidden">
-          <summary className="cursor-pointer select-none px-3.5 py-3 text-sm font-semibold text-tx flex items-center justify-between gap-2">
-            Détail technique
-            <span className="text-xs text-tx3 group-open:hidden">Afficher</span>
-            <span className="text-xs text-tx3 hidden group-open:inline">Masquer</span>
-          </summary>
-          <div className="px-3.5 pb-3.5 space-y-2">
-            <pre className="max-h-72 overflow-auto rounded-lg bg-bg border border-white/8 p-3 text-[11px] leading-relaxed text-tx2 font-mono whitespace-pre-wrap break-all">
-              {e.detail || 'Pas de trace technique : le message ci-dessus est tout ce que le robot a écrit.'}
-            </pre>
-            <div className="flex flex-wrap items-center gap-2">
-              <CopyButton text={copy} label="Copier le détail" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0" />
-              <span className="text-xs text-tx3">À transmettre tel quel à la personne qui maintient le CRM : les secrets sont déjà masqués.</span>
-            </div>
-          </div>
-        </details>
-      </>}
-    </Modal>
-  )
-}
-
-function Fact({ label, children }) {
-  return (
-    <div className="card2 px-3 py-2 min-w-0">
-      <dt className="text-xs text-tx3">{label}</dt>
-      <dd className="text-tx font-semibold tabular-nums truncate">{children}</dd>
-    </div>
   )
 }

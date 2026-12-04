@@ -116,9 +116,11 @@ CURRENT_ACCOUNT: ContextVar[str | None] = ContextVar("mail_account", default=Non
 @contextmanager
 def using_account(cfg: dict | None):
     """Les pauses posées ou lues dans ce bloc concernent la boîte de cfg (si elle vient de mail_accounts)."""
+    import errorlog
     token = CURRENT_ACCOUNT.set((cfg or {}).get("account_id"))
     try:
-        yield
+        with errorlog.scope(mail_account=(cfg or {}).get("email") or None):     # journal d'erreurs : boîte concernée
+            yield
     finally:
         CURRENT_ACCOUNT.reset(token)
 

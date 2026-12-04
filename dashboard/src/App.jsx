@@ -18,6 +18,7 @@ import Sign from './pages/Sign'
 import Forms from './pages/Forms'
 import FormPublic from './pages/FormPublic'
 import Logs from './pages/Logs'
+import LogDetail from './pages/LogDetail'
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.get()))
@@ -68,6 +69,7 @@ export default function App() {
             <Route path="/sequences" element={<Sequences />} />
             <Route path="/settings"  element={<Settings />} />
             <Route path="/logs"      element={<Logs />} />
+            <Route path="/logs/:id"  element={<LogDetail />} />
             <Route path="/contracts" element={<Contracts />} />
             <Route path="/forms"     element={<Forms />} />
             <Route path="/brands"    element={<Navigate to="/prospects?type=brand" replace />} />

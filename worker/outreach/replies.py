@@ -410,11 +410,13 @@ def poll_replies(mailer=None, own_email: str | None = None, signature: str = "")
             if hasattr(mailer, "close"):
                 mailer.close()
     new, errors = 0, []
+    import errorlog
     for cfg in configs:
         mailer = get_mailer(cfg)
         try:
-            new += _poll_one(mailer, cfg["account_id"], cfg["email"], cfg.get("signature") or "",
-                             _seen_by_account.setdefault(cfg["account_id"], set()))
+            with errorlog.scope(mail_account=cfg["email"]):          # journal d'erreurs : boîte relevée
+                new += _poll_one(mailer, cfg["account_id"], cfg["email"], cfg.get("signature") or "",
+                                 _seen_by_account.setdefault(cfg["account_id"], set()))
             accounts.mark_polled(cfg["account_id"])
         except MailError as e:                                # une boîte en panne n'empêche pas de relever les autres
             accounts.mark_polled(cfg["account_id"], str(e))

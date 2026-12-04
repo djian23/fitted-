@@ -625,8 +625,10 @@ def send_queued(mailer=None, cfg=None) -> int:
 
 def _ctx(ps: dict, kind: str, p: dict | None, cfg: dict | None = None) -> dict:
     """Contexte d'une erreur d'envoi pour le journal d'erreurs : inscription, séquence, prospect, boîte."""
+    idx = ps.get("current_step")
     return ctx(prospect_sequence_id=ps.get("id"), sequence_id=ps.get("sequence_id"), prospect_kind=kind,
-               prospect_id=(p or {}).get("id"), mail_account=(cfg or {}).get("email"))
+               prospect_id=(p or {}).get("id"), mail_account=(cfg or {}).get("email"),
+               step=idx + 1 if isinstance(idx, int) else None)
 
 
 def _log_msg(kind: str, pid, body: str):
