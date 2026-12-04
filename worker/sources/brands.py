@@ -68,6 +68,7 @@ def from_instagram(hiker, search: dict, preset: dict, limit: int) -> dict:
     order, cursors = _plan(search, preset, "ig", "instagram_search", lambda q: f"{q} {ville}".strip())
     runs = kw.Runs(search, "brand", "instagram_search")
     seen: dict[str, str] = {}                       # compte → requête qui l'a trouvé
+    rejected: set[str] = set()
     try:
         for q in order:
             before = hiker.requests
@@ -78,11 +79,12 @@ def from_instagram(hiker, search: dict, preset: dict, limit: int) -> dict:
             runs.cursor(q, token)
             for u in users:
                 handle = (u.get("username") or "").lower()
-                if not handle or u.get("is_private") or handle in seen:
+                if not handle or u.get("is_private") or handle in seen or handle in rejected:
                     continue
                 # niveau 0 : le nom suffit parfois à écarter le compte, sans payer son profil
                 if _excluded(stats, runs, q, kw.exclusion_reason(handle.replace(".", " "), domaine, "brand",
                                                                  name=u.get("full_name"))):
+                    rejected.add(handle)
                     continue
                 seen[handle] = q
             if len(seen) >= limit * 4:
