@@ -1,48 +1,55 @@
 from fastapi import APIRouter, Query, HTTPException
-from supabase import create_client
 from pydantic import BaseModel
 from typing import Optional
-import os
+from db import fetchall, fetchone, execute
 
 router = APIRouter()
 
-def get_db():
-    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
-
-class BrandStatusUpdate(BaseModel):
-    status: str
-    notes: Optional[str] = None
+class BrandUpdate(BaseModel):
+    status: Optional[str] = None
+    notes:  Optional[str] = None
 
 @router.get("")
 def list_brands(
-    status: Optional[str] = Query(None),
-    secteur: Optional[str] = Query(None),
-    score_min: int = Query(0),
-    limit: int = Query(50),
-    offset: int = Query(0),
+    status:    Optional[str] = Query(None),
+    secteur:   Optional[str] = Query(None),
+    score_min: int           = Query(0),
+    limit:     int           = Query(50),
+    offset:    int           = Query(0),
 ):
-    db = get_db()
-    q = db.table("brands").select("*").gte("score", score_min).order("score", desc=True)
+    conditions = ["score >= %s"]
+    params: list = [score_min]
     if status:
-        q = q.eq("status", status)
+        conditions.append("status = %s")
+        params.append(status)
     if secteur:
-        q = q.eq("secteur", secteur)
-    result = q.range(offset, offset + limit - 1).execute()
-    return {"data": result.data, "total": len(result.data)}
+        conditions.append("secteur = %s")
+        params.append(secteur)
+    where = " AND ".join(conditions)
+    params += [limit, offset]
+    rows = fetchall(
+        f"SELECT * FROM brands WHERE {where} ORDER BY score DESC LIMIT %s OFFSET %s",
+        params,
+    )
+    return {"data": rows, "total": len(rows)}
 
 @router.get("/{brand_id}")
 def get_brand(brand_id: str):
-    db = get_db()
-    result = db.table("brands").select("*").eq("id", brand_id).single().execute()
-    if not result.data:
+    row = fetchone("SELECT * FROM brands WHERE id = %s", [brand_id])
+    if not row:
         raise HTTPException(404, "Brand not found")
-    return result.data
+    return row
 
 @router.patch("/{brand_id}")
-def update_brand(brand_id: str, body: BrandStatusUpdate):
-    db = get_db()
-    update = {"status": body.status}
+def update_brand(brand_id: str, body: BrandUpdate):
+    sets, params = [], []
+    if body.status:
+        sets.append("status = %s"); params.append(body.status)
     if body.notes:
-        update["notes"] = body.notes
-    result = db.table("brands").update(update).eq("id", brand_id).execute()
-    return result.data[0] if result.data else {}
+        sets.append("notes = %s"); params.append(body.notes)
+    if not sets:
+        raise HTTPException(400, "Nothing to update")
+    params.append(brand_id)
+    return execute(
+        f"UPDATE brands SET {', '.join(sets)} WHERE id = %s RETURNING *", params
+    )

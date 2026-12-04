@@ -2,65 +2,127 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import StatCard from '../components/StatCard'
 import FunnelChart from '../components/FunnelChart'
+import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+
+function ActivityChart({ data = [] }) {
+  if (!data.length) return null
+  return (
+    <ResponsiveContainer width="100%" height={120}>
+      <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+        <defs>
+          <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%"  stopColor="#2E44FF" stopOpacity={0.3}/>
+            <stop offset="95%" stopColor="#2E44FF" stopOpacity={0}/>
+          </linearGradient>
+        </defs>
+        <XAxis dataKey="date" hide />
+        <YAxis hide />
+        <Tooltip
+          contentStyle={{ background: '#16161C', border: '1px solid rgba(255,255,255,.08)', borderRadius: 10, fontSize: 12 }}
+          labelStyle={{ color: '#A3A7B4' }}
+          itemStyle={{ color: '#fff' }}
+        />
+        <Area type="monotone" dataKey="sent" stroke="#2E44FF" strokeWidth={2} fill="url(#g1)" dot={false} />
+      </AreaChart>
+    </ResponsiveContainer>
+  )
+}
 
 export default function Dashboard() {
-  const [stats, setStats]       = useState(null)
-  const [brandPipe, setBrandPipe]     = useState([])
-  const [creatorPipe, setCreatorPipe] = useState([])
-  const [loading, setLoading]   = useState(true)
+  const [stats,  setStats]  = useState(null)
+  const [bp,     setBp]     = useState([])
+  const [cp,     setCp]     = useState([])
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    Promise.all([
-      api.stats(),
-      api.pipelineBrands(),
-      api.pipelineCreators(),
-    ]).then(([s, bp, cp]) => {
-      setStats(s)
-      setBrandPipe(bp)
-      setCreatorPipe(cp)
-    }).finally(() => setLoading(false))
+    Promise.all([api.stats(), api.pipelineBrands(), api.pipelineCreators()])
+      .then(([s, b, c]) => { setStats(s); setBp(b); setCp(c) })
+      .catch(console.error)
+      .finally(() => setLoading(false))
   }, [])
 
-  if (loading) return <div className="flex items-center justify-center h-64 text-gray-400">Chargement...</div>
+  const repliedTotal = (stats?.brands?.replied || 0) + (stats?.creators?.replied || 0)
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="p-8 max-w-6xl mx-auto space-y-8">
+      {/* Header */}
       <div>
-        <h1 className="text-2xl font-bold text-gray-900">Vue d'ensemble</h1>
-        <p className="text-sm text-gray-500 mt-1">Pipeline de prospection Fitted</p>
+        <p className="label mb-1">Tableau de bord</p>
+        <h1 className="text-2xl font-extrabold text-white tracking-tight">Vue d'ensemble</h1>
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard
-          label="Marques découvertes"
-          value={stats?.brands?.total}
-          sub={`${stats?.brands?.contacted} contactées`}
-          color="purple"
-        />
-        <StatCard
-          label="Créateurs découverts"
-          value={stats?.creators?.total}
-          sub={`${stats?.creators?.contacted} contactés`}
-          color="blue"
-        />
-        <StatCard
-          label="Envois aujourd'hui"
-          value={stats?.sent_today}
-          color="orange"
-        />
-        <StatCard
-          label="Taux de réponse"
-          value={`${stats?.reply_rate}%`}
-          sub={`${(stats?.brands?.replied || 0) + (stats?.creators?.replied || 0)} réponses`}
-          color="green"
-        />
-      </div>
+      {loading ? (
+        <Skeleton />
+      ) : (
+        <>
+          {/* KPIs */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <StatCard
+              label="Marques découvertes"
+              value={stats?.brands?.total?.toLocaleString('fr')}
+              sub={`${stats?.brands?.contacted || 0} contactées`}
+            />
+            <StatCard
+              label="Créateurs découverts"
+              value={stats?.creators?.total?.toLocaleString('fr')}
+              sub={`${stats?.creators?.contacted || 0} contactés`}
+            />
+            <StatCard
+              label="Envois aujourd'hui"
+              value={stats?.sent_today}
+              accent
+            />
+            <StatCard
+              label="Taux de réponse"
+              value={`${stats?.reply_rate ?? 0}%`}
+              sub={`${repliedTotal} réponse${repliedTotal > 1 ? 's' : ''}`}
+              accent
+            />
+          </div>
 
-      {/* Funnels */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <FunnelChart data={brandPipe}   title="Funnel Marques" />
-        <FunnelChart data={creatorPipe} title="Funnel Créateurs" />
+          {/* Funnels */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <FunnelChart data={bp} title="Funnel Marques" />
+            <FunnelChart data={cp} title="Funnel Créateurs" />
+          </div>
+
+          {/* Activity — placeholder (backend can add /api/activity later) */}
+          <div className="card p-5">
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="text-sm font-bold text-white">Activité — 7 derniers jours</h3>
+              <span className="label">emails + DMs envoyés</span>
+            </div>
+            <ActivityChart data={stats?.activity || []} />
+          </div>
+
+          {/* Quick links */}
+          <div className="grid grid-cols-3 gap-4">
+            {[
+              { title: 'Marques qualifiées', value: stats?.brands?.qualified, link: '/brands?status=qualified', color: 'text-blue-l' },
+              { title: 'Créateurs qualifiés', value: stats?.creators?.qualified, link: '/creators?status=qualified', color: 'text-blue-l' },
+              { title: 'En attente de réponse', value: stats?.brands?.contacted, link: '/inbox', color: 'text-amber' },
+            ].map(item => (
+              <a key={item.title} href={item.link} className="card p-5 hover:bg-s2 transition-colors group">
+                <p className="label mb-2">{item.title}</p>
+                <p className={`text-2xl font-extrabold ${item.color}`}>{item.value ?? '—'}</p>
+                <p className="text-xs text-tx3 mt-2 group-hover:text-tx2 transition-colors">Voir →</p>
+              </a>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function Skeleton() {
+  return (
+    <div className="space-y-4 animate-pulse">
+      <div className="grid grid-cols-4 gap-4">
+        {[0,1,2,3].map(i => <div key={i} className="h-28 bg-s1 rounded-r"/>)}
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        {[0,1].map(i => <div key={i} className="h-52 bg-s1 rounded-r"/>)}
       </div>
     </div>
   )

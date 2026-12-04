@@ -1,7 +1,65 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap');
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-body {
-  @apply bg-gray-50 text-gray-900 antialiased;
+@layer base {
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #0E0E11;
+    color: #F4F5F8;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  ::selection { background: rgba(46,68,255,.55); color: #fff; }
+  * { border-color: rgba(255,255,255,0.08); }
 }
+
+@layer components {
+  .card {
+    @apply bg-s1 border border-white/8 rounded-r;
+  }
+  .card2 {
+    @apply bg-s2 border border-white/8 rounded-r;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-bold text-sm px-4 py-2.5 border transition-all duration-150 cursor-pointer whitespace-nowrap;
+  }
+  .btn-blue {
+    @apply btn bg-blue border-blue text-white hover:bg-blue-h hover:border-blue-h;
+  }
+  .btn-ghost {
+    @apply btn bg-transparent border-white/20 text-tx hover:border-white/40 hover:text-white;
+  }
+  .btn-white {
+    @apply btn bg-white border-white text-bg hover:bg-[#E8E9EE];
+  }
+  .label {
+    @apply font-mono text-xs uppercase tracking-widest text-tx3;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold font-mono;
+  }
+  .input {
+    @apply w-full bg-s2 border border-white/8 rounded-xl px-3 py-2.5 text-sm text-tx placeholder-tx3 focus:outline-none focus:border-blue/60 focus:ring-1 focus:ring-blue/40 transition;
+  }
+  .select {
+    @apply input appearance-none cursor-pointer;
+  }
+  .table-th {
+    @apply px-4 py-3 text-left label border-b border-white/8;
+  }
+  .table-td {
+    @apply px-4 py-3 text-sm text-tx2 border-b border-white/5;
+  }
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,.1); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.2); }

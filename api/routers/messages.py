@@ -1,40 +1,38 @@
 from fastapi import APIRouter, Query
-from supabase import create_client
 from typing import Optional
-import os
+from db import fetchall
 
 router = APIRouter()
 
-def get_db():
-    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
+BASE_SELECT = """
+    SELECT m.*,
+           b.nom             AS brand_nom,
+           c.instagram_handle AS creator_handle
+    FROM messages m
+    LEFT JOIN brands   b ON b.id = m.brand_id
+    LEFT JOIN creators c ON c.id = m.creator_id
+"""
 
 @router.get("")
 def list_messages(
     direction: Optional[str] = Query(None),
-    type: Optional[str] = Query(None),
-    limit: int = Query(50),
-    offset: int = Query(0),
+    type:      Optional[str] = Query(None),
+    limit:     int           = Query(50),
+    offset:    int           = Query(0),
 ):
-    db = get_db()
-    q = db.table("messages").select(
-        "*, brands(nom, instagram_handle), creators(nom, instagram_handle)"
-    ).order("created_at", desc=True)
+    conditions, params = [], []
     if direction:
-        q = q.eq("direction", direction)
+        conditions.append("m.direction = %s"); params.append(direction)
     if type:
-        q = q.eq("type", type)
-    result = q.range(offset, offset + limit - 1).execute()
-    return {"data": result.data}
+        conditions.append("m.type = %s"); params.append(type)
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    params += [limit, offset]
+    rows = fetchall(f"{BASE_SELECT} {where} ORDER BY m.created_at DESC LIMIT %s OFFSET %s", params)
+    return {"data": rows}
 
 @router.get("/inbox")
 def inbox():
-    db = get_db()
-    result = (
-        db.table("messages")
-        .select("*, brands(nom), creators(nom, instagram_handle)")
-        .eq("direction", "inbound")
-        .order("created_at", desc=True)
-        .limit(100)
-        .execute()
+    rows = fetchall(
+        f"{BASE_SELECT} WHERE m.direction = 'inbound' ORDER BY m.created_at DESC LIMIT 100"
     )
-    return {"data": result.data}
+    return {"data": rows}

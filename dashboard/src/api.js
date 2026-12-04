@@ -1,38 +1,35 @@
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
 async function req(path, opts = {}) {
-  const res = await fetch(`${BASE}${path}`, {
+  const r = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json', ...opts.headers },
     ...opts,
   })
-  if (!res.ok) throw new Error(`${res.status} ${path}`)
-  return res.json()
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+  return r.json()
 }
 
 export const api = {
-  stats:          () => req('/api/stats'),
-  pipelineBrands: () => req('/api/pipeline/brands'),
-  pipelineCreators: () => req('/api/pipeline/creators'),
+  // Stats & pipeline
+  stats:           () => req('/api/stats'),
+  pipelineBrands:  () => req('/api/pipeline/brands'),
+  pipelineCreators:() => req('/api/pipeline/creators'),
 
-  brands: (params = {}) => {
-    const q = new URLSearchParams(params).toString()
-    return req(`/api/brands${q ? '?' + q : ''}`)
-  },
-  updateBrand: (id, data) => req(`/api/brands/${id}`, {
-    method: 'PATCH', body: JSON.stringify(data),
-  }),
+  // Brands
+  brands:  (params = {}) => req('/api/brands?'  + new URLSearchParams(params)),
+  brand:   (id)          => req(`/api/brands/${id}`),
 
-  creators: (params = {}) => {
-    const q = new URLSearchParams(params).toString()
-    return req(`/api/creators${q ? '?' + q : ''}`)
-  },
-  updateCreator: (id, data) => req(`/api/creators/${id}`, {
-    method: 'PATCH', body: JSON.stringify(data),
-  }),
+  // Creators
+  creators:(params = {}) => req('/api/creators?' + new URLSearchParams(params)),
+  creator: (id)          => req(`/api/creators/${id}`),
 
-  inbox: () => req('/api/messages/inbox'),
-  messages: (params = {}) => {
-    const q = new URLSearchParams(params).toString()
-    return req(`/api/messages${q ? '?' + q : ''}`)
-  },
+  // Messages
+  messages:(params = {}) => req('/api/messages?' + new URLSearchParams(params)),
+
+  // Sequences
+  sequences:() => req('/api/sequences'),
+  createSequence: (data) => req('/api/sequences', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Jobs (triggers)
+  triggerJob: (job) => req(`/api/jobs/${job}`, { method: 'POST' }),
 }
