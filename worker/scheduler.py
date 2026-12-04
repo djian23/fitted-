@@ -21,6 +21,7 @@ def create_scheduler() -> BlockingScheduler:
     s = BlockingScheduler(timezone="Europe/Paris", job_defaults={"coalesce": True, "max_instances": 1})
     s.add_job(_tick,            "interval", seconds=10, id="tick")
     s.add_job(_outbox,          "interval", seconds=15, id="outbox")
+    s.add_job(_contract_mails,  "interval", seconds=15, id="contract_mails")
     s.add_job(_heartbeat,       "interval", minutes=1,  id="heartbeat", next_run_time=datetime.now(timezone.utc))
     s.add_job(_score_all,       "interval", minutes=5,  id="score_all")
     s.add_job(_poll_replies,    "interval", minutes=10, id="poll_replies")
@@ -74,6 +75,12 @@ def _recurring():
 def _outbox():
     from outreach.sequences import send_queued
     send_queued()
+
+
+def _contract_mails():
+    """Emails de contrat (invitation, code de signature, document signé) : hors séquences."""
+    from outreach.contract_mail import send_contract_mails
+    send_contract_mails()
 
 
 def _heartbeat():

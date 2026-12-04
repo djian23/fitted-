@@ -159,6 +159,14 @@ def tick():
                 cur.execute("UPDATE brands SET status = 'contacted' WHERE id = %s AND status IN ('discovered', 'qualified')", [m["brand_id"]])
             if m["creator_id"]:
                 cur.execute("UPDATE creators SET status = 'contacted' WHERE id = %s AND status IN ('discovered', 'qualified')", [m["creator_id"]])
+        # Emails de contrat (invitation, code, confirmation) → « envoyés », code et lien effacés du corps
+        cur.execute("SELECT id, body, redact FROM contract_mails WHERE status = 'queued'")
+        for m in cur.fetchall():
+            body = m["body"]
+            for secret in m["redact"] or []:
+                body = body.replace(secret, "[masqué]")
+            cur.execute("UPDATE contract_mails SET status = 'sent', sent_at = NOW(), body = %s, redact = NULL WHERE id = %s",
+                        [body, m["id"]])
         # Recherches : en attente → en cours → terminées avec des prospects fictifs
         cur.execute("UPDATE searches SET status = 'done', finished_at = NOW() WHERE status = 'running' "
                     "AND started_at < NOW() - interval '6 seconds' RETURNING *")
@@ -400,4 +408,150 @@ def seed(cur):
                             note="Bon style éditorial." if st == "accepted" else None))
     for j, (job, st) in enumerate([("score_all", "done"), ("enrich_websites", "done"), ("analyse_ia", "done")]):
         ins("job_requests", dict(job=job, status=st, requested_at=ago(0, j + 1), started_at=ago(0, j + 1), finished_at=ago(0, j + 1)))
+    _seed_contracts(cur, brands, creators, ago)
     rng.random()
+
+
+# ── Contrats fictifs ──────────────────────────────────────────────────────────
+# Liens connus pour tester la page publique : /signer/<token>?demo=1
+DEMO_TOKENS = {"a_signer": "demo-a-signer", "signe": "demo-signe", "document": "demo-document"}
+DEMO_IDENTITY = {"raison_sociale": "Fitted (société fictive)", "forme": "SAS au capital de 1 000 €", "siren": "000 000 000",
+                 "adresse": "1 rue de l'Exemple, 75000 Paris", "representant": "Alex Martin", "qualite": "Président",
+                 "email": "contrats@fitted.example"}
+
+
+def _demo_signature(phase: float) -> str:
+    """Petite signature dessinée (PNG transparent) générée sans dépendance."""
+    import base64, math, struct, zlib
+    w, h = 300, 90
+    px = bytearray(w * h * 4)
+    for x in range(20, 280):
+        t = (x - 20) / 260
+        y = int(45 + 22 * math.sin(t * 9 + phase) * (1 - t * 0.6) - 10 * math.cos(t * 23 + phase))
+        for dy in range(-1, 2):
+            if 0 <= y + dy < h:
+                i = ((y + dy) * w + x) * 4
+                px[i:i + 4] = bytes((20, 24, 60, 255))
+    raw = b"".join(b"\x00" + bytes(px[r * w * 4:(r + 1) * w * 4]) for r in range(h))
+    chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def _seed_contracts(cur, brands, creators, ago):
+    import hashlib
+    import contract_lib as cl
+    import contract_templates as tpl
+    h = lambda s: hashlib.sha256(s.encode()).hexdigest()
+    cur.execute("INSERT INTO settings (key, value) VALUES ('contracts_identity', %s) ON CONFLICT (key) DO NOTHING",
+                [json.dumps({"public": DEMO_IDENTITY, "secret": None})])
+    tid = {}
+    for t in tpl.DEFAULTS:
+        cur.execute("INSERT INTO contract_templates (slug, kind, titre, description, body, signers) VALUES (%s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id",
+                    [t["slug"], t["kind"], t["titre"], t["description"], t["body"], t["signers"]])
+        tid[t["slug"]] = (cur.fetchone()["id"], t)
+    ident = {f"fitted.{k}": v for k, v in DEMO_IDENTITY.items()}
+    ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (démo)"
+
+    def brand_row(b):
+        cur.execute("SELECT * FROM brands WHERE id = %s", [b["id"]])
+        return cur.fetchone()
+
+    def values_for(slug, b, extra):
+        body = tid[slug][1]["body"]
+        vals = cl.proposed_values(cl.variables_in(body), b, None, {k[7:]: v for k, v in ident.items()})
+        vals.update({k: v for k, v in extra.items()})
+        return body, vals
+
+    def contract(slug, b, status, sent_days, extra, signers, titre_suffix, creator=None, match_id=None):
+        body, vals = values_for(slug, b, extra)
+        tmpl_id, t = tid[slug]
+        final = cl.fill(body, vals) if status != "draft" else body
+        cur.execute(
+            "INSERT INTO contracts (template_id, kind, brand_id, creator_id, match_id, titre, body, variables, parties, sha256, status, "
+            "created_at, sent_at, signed_at, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            [tmpl_id, t["kind"], b["id"] if b else None, creator["id"] if creator else None, match_id,
+             f"{t['titre']} · {titre_suffix}", final, json.dumps(vals),
+             json.dumps([{"role": s["role"], "nom": s["nom"], "email": s["email"]} for s in signers]),
+             cl.sha256(final) if status != "draft" else None, status, ago(sent_days + 1),
+             ago(sent_days) if status != "draft" else None,
+             ago(sent_days - 2) if status == "signed" else None,
+             ago(sent_days) + timedelta(days=30) if status != "draft" else None])
+        cid = cur.fetchone()["id"]
+        cl.event(cur, cid, "created", f"Depuis le modèle « {t['titre']} »")
+        cur.execute("UPDATE contract_events SET created_at = %s WHERE contract_id = %s", [ago(sent_days + 1), cid])
+        if status == "draft":
+            return cid
+        evs = [(ago(sent_days), "sent", f"Texte figé · empreinte SHA-256 {cl.sha256(final)}", None, None)]
+        for i, s in enumerate(signers):
+            cur.execute("INSERT INTO contract_signers (contract_id, role, ordre, nom, email, token_hash, doc_token_hash, status, "
+                        "signed_at, ip, user_agent, signature_png, nom_saisi, consent_text, method, viewed_at, otp_verified_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                        [cid, s["role"], i, s["nom"], s["email"], h(s["token"]) if s.get("token") else h(f"demo-{cid}-{i}"),
+                         h(s["doc"]) if s.get("doc") else None, "signed" if s.get("signed") is not None else "pending",
+                         ago(s["signed"]) if s.get("signed") is not None else None,
+                         "203.0.113.%d" % (10 + i) if s.get("signed") is not None else None,
+                         ua if s.get("signed") is not None else None,
+                         _demo_signature(i * 1.7) if s.get("signed") is not None else None,
+                         s["nom"] if s.get("signed") is not None else None,
+                         cl.CONSENT if s.get("signed") is not None else None,
+                         ("crm" if s["role"] == "fitted" else "email_otp") if s.get("signed") is not None else None,
+                         ago(s["signed"], 1) if s.get("signed") is not None else None,
+                         ago(s["signed"]) if s.get("signed") is not None and s["role"] != "fitted" else None])
+            sid = cur.fetchone()["id"]
+            if s["role"] != "fitted":
+                cur.execute("INSERT INTO contract_mails (contract_id, signer_id, kind, to_email, to_name, subject, body, status, sent_at, created_at) "
+                            "VALUES (%s, %s, 'invite', %s, %s, %s, %s, 'sent', %s, %s)",
+                            [cid, sid, s["email"], s["nom"], f"document à signer : {t['titre']}",
+                             "Bonjour,\n\nFitted t'invite à signer ce document : [lien masqué]", ago(sent_days), ago(sent_days)])
+            if s.get("signed") is not None:
+                ip = "203.0.113.%d" % (10 + i)
+                if s["role"] != "fitted":
+                    evs += [(ago(s["signed"], 1), "viewed", cl.ROLE_FR[s["role"]], sid, ip),
+                            (ago(s["signed"], 0) - timedelta(minutes=3), "otp_sent", f"{cl.ROLE_FR[s['role']]} · à {cl.mask_email(s['email'])}", sid, ip),
+                            (ago(s["signed"], 0) - timedelta(minutes=2), "otp_verified", f"{cl.ROLE_FR[s['role']]} · adresse vérifiée", sid, ip)]
+                how = "depuis le CRM Fitted (administrateur connecté)" if s["role"] == "fitted" else "après vérification du code envoyé par email"
+                evs.append((ago(s["signed"]), "signed", f"{cl.ROLE_FR[s['role']]} · {s['nom']} · {how}", sid, ip))
+        if status == "signed":
+            evs.append((ago(sent_days - 2), "completed", f"Empreinte SHA-256 : {cl.sha256(final)}", None, None))
+        for at, type_, detail, sid, ip in evs:
+            cur.execute("INSERT INTO contract_events (contract_id, signer_id, type, detail, ip, user_agent, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s)", [cid, sid, type_, detail, ip, ua if ip else None, at])
+        return cid
+
+    fitted = {"role": "fitted", "nom": DEMO_IDENTITY["representant"], "email": DEMO_IDENTITY["email"]}
+    signed_b = brand_row(next(b for b in brands if b["st"] == "signed"))
+    meeting_b = brand_row(next(b for b in brands if b["st"] == "meeting"))
+    deal = lambda b: {"marque.siren": "900 000 0%02d" % (sum(map(ord, b["nom"])) % 90), "marque.adresse": f"12 rue Imaginaire, {b['ville']}",
+                      "marque.representant": "Camille Roux", "formule": "abonnement mensuel", "montant": "4 500",
+                      "commission": "20", "marque.site": b["domaine"] or "marque.example"}
+    contract("partenariat-marque", signed_b, "signed", 9, deal(signed_b),
+             [{**fitted, "signed": 8}, {"role": "marque", "nom": "Camille Roux", "email": f"direction@{_slug(signed_b['nom'])}.example",
+                                       "token": DEMO_TOKENS["signe"], "doc": DEMO_TOKENS["document"], "signed": 7}],
+             signed_b["nom"])
+    contract("partenariat-marque", meeting_b, "sent", 2, deal(meeting_b),
+             [{**fitted, "signed": 1}, {"role": "marque", "nom": "Inès Morel", "email": f"direction@{_slug(meeting_b['nom'])}.example",
+                                       "token": DEMO_TOKENS["a_signer"]}],
+             meeting_b["nom"])
+    # Brouillon tripartite sur un match accepté : quelques informations restent à compléter
+    b, cr = brands[3], creators[13]
+    cur.execute("SELECT id FROM matches WHERE brand_id = %s AND creator_id = %s", [b["id"], cr["id"]])
+    m = cur.fetchone()
+    cur.execute("SELECT * FROM creators WHERE id = %s", [cr["id"]])
+    crow = cur.fetchone()
+    body = tid["collaboration-createur"][1]["body"]
+    vals = cl.proposed_values(cl.variables_in(body), brand_row(b), crow, {k[7:]: v for k, v in ident.items()})
+    vals.update({"campagne.description": "présentation de la nouvelle gamme de soins en conditions réelles", "livrables.posts": "2",
+                 "livrables.stories": "4", "montant": "900"})
+    tmpl_id, t = tid["collaboration-createur"]
+    parties = [{"role": "marque", "nom": vals.get("marque.representant") or "", "email": vals.get("marque.email") or ""},
+               {"role": "createur", "nom": crow["nom"], "email": crow["email"] or ""}, fitted]
+    cur.execute("INSERT INTO contracts (template_id, kind, brand_id, creator_id, match_id, titre, body, variables, parties, status, created_at) "
+                "VALUES (%s, 'tripartite', %s, %s, %s, %s, %s, %s, %s, 'draft', %s) RETURNING id",
+                [tmpl_id, b["id"], cr["id"], m["id"] if m else None, f"{t['titre']} · {b['nom']} × @{crow['instagram_handle']}",
+                 body, json.dumps(vals), json.dumps(parties), ago(0, 3)])
+    cid = cur.fetchone()["id"]
+    cur.execute("INSERT INTO contract_events (contract_id, type, detail, created_at) VALUES (%s, 'created', %s, %s)",
+                [cid, f"Depuis le modèle « {t['titre']} »", ago(0, 3)])

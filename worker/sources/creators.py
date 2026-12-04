@@ -4,7 +4,8 @@ import re
 from collections import Counter
 from datetime import datetime, timezone
 
-from database import execute, fetchall, upsert_creator
+import keywords as kw
+from database import execute, fetchall, update_creator, upsert_creator
 from textutils import first_email, french_signal, socials
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,9 @@ PAID_MARKERS = ("partenariat rémunéré", "paid partnership", "collaboration co
                 "#gifted", "produit offert", "produits offerts", "code promo")
 MENTION_RE = re.compile(r"@([a-zA-Z0-9_.]{2,30})")
 FRANCE = {"france", "fr"}
+SOURCE = "instagram_hashtag"          # nom de la source dans keyword_runs
+# verdicts propres à la recherche de marques : ils ne disent rien d'un créateur (bug B5)
+BRAND_ONLY_VERDICTS = ("pas_une_marque", "marque")
 
 
 def caption(m: dict) -> str:
@@ -82,14 +86,16 @@ def profile_links(profile: dict) -> list[str]:
 
 
 def known_handles(handles: list[str]) -> set[str]:
-    """Comptes déjà en base, ou déjà écartés il y a moins de 30 jours : inutile de repayer un appel."""
+    """Comptes déjà en base, ou déjà écartés il y a moins de 30 jours : inutile de repayer un appel.
+    Les verdicts de la recherche de marques (« pas une marque »…) ne comptent pas ici."""
     if not handles:
         return set()
     rows = fetchall(
         "SELECT instagram_handle AS h FROM creators WHERE instagram_handle = ANY(%s) "
         "AND last_scraped_at > NOW() - interval '14 days' "
-        "UNION SELECT handle FROM instagram_checked WHERE handle = ANY(%s) AND checked_at > NOW() - interval '30 days'",
-        [handles, handles],
+        "UNION SELECT handle FROM instagram_checked WHERE handle = ANY(%s) AND checked_at > NOW() - interval '30 days' "
+        "AND COALESCE(verdict, '') <> ALL(%s) AND COALESCE(verdict, '') NOT LIKE 'exclu_marque:%%'",
+        [handles, handles, list(BRAND_ONLY_VERDICTS)],
     )
     return {r["h"] for r in rows}
 
@@ -102,18 +108,37 @@ def remember(handle: str, followers: int | None, verdict: str):
     )
 
 
-def collect_candidates(hiker, tags: list[str], wanted: int) -> dict[str, str]:
-    """handle → hashtag d'origine, en piochant dans les publications de chaque hashtag."""
+def collect_candidates(hiker, tags: list[str], wanted: int, *, domaine: str | None = None,
+                       cursors: dict | None = None, runs: "kw.Runs | None" = None, pages: int = 3) -> dict[str, str]:
+    """handle → hashtag d'origine, en piochant dans les publications de chaque hashtag.
+
+    Reprend chaque hashtag à la page mémorisée (cursors) et note la page suivante dans runs.
+    Les comptes dont le nom trahit un mauvais prospect (revendeur, agence, compte fan…) sont écartés
+    ici, avec les seules données déjà payées : on ne paiera pas leur profil."""
     found: dict[str, str] = {}
+    rejected: set[str] = set()
     for tag in tags:
-        page = None
-        for _ in range(3):
-            items, page = hiker.hashtag_medias(tag, page)
+        page = (cursors or {}).get(tag)
+        for i in range(pages):
+            before = hiker.requests
+            items, nxt = hiker.hashtag_medias(tag, page)
+            if not items and page and i == 0:          # page mémorisée périmée : on repart du début
+                items, nxt = hiker.hashtag_medias(tag, None)
+            if runs is not None:
+                runs.add(tag, calls=hiker.requests - before)
+                runs.cursor(tag, nxt)
             for m in items:
                 u = m.get("user") or {}
                 handle = (u.get("username") or "").lower()
-                if handle and not u.get("is_private") and handle not in found:
-                    found[handle] = tag
+                if not handle or u.get("is_private") or handle in found or handle in rejected:
+                    continue
+                if kw.exclusion_reason(f"{handle.replace('.', ' ')} {u.get('full_name') or ''}", domaine, "creator"):
+                    rejected.add(handle)
+                    if runs is not None:
+                        runs.add(tag, excluded=1)
+                    continue
+                found[handle] = tag
+            page = nxt
             if not page or len(found) >= wanted:
                 break
         if len(found) >= wanted:
@@ -121,8 +146,9 @@ def collect_candidates(hiker, tags: list[str], wanted: int) -> dict[str, str]:
     return found
 
 
-def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | None, str]:
-    """(fiche créateur, verdict). Verdict ≠ 'ok' → profil écarté."""
+def build_creator(hiker, profile: dict, fmin: int, fmax: int, domaine: str | None = None) -> tuple[dict | None, str]:
+    """(fiche créateur, verdict). Verdict ≠ 'ok' → profil écarté.
+    Les exclusions et la liste d'opposition sont vérifiées AVANT d'acheter les publications."""
     followers = profile.get("follower_count") or 0
     if profile.get("is_private"):
         return None, "prive"
@@ -131,6 +157,16 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | No
     pk = str(profile.get("pk") or profile.get("id") or "")
     handle = (profile.get("username") or "").lower()
     bio = profile.get("biography") or ""
+    category = profile.get("category_name") or profile.get("category") or ""
+    why = kw.exclusion_reason(f"{bio} {category} {profile.get('external_url') or ''}", domaine, "creator",
+                              name=profile.get("full_name") or handle)
+    if why:
+        if kw.is_refusal(why):
+            kw.add_suppression("instagram", handle, "refus affiché dans la bio")
+        return None, f"exclu:{why}"
+    email = (profile.get("public_email") or "").lower() or first_email(bio)
+    if kw.suppressed(email=email, website=profile.get("external_url"), instagram=handle):
+        return None, "opposition"
     items = hiker.medias(pk) if pk else []
     signal = french_signal(bio + " " + " ".join(caption(m) for m in items[:8]))
     pays = "FR" if signal > 0 else None
@@ -154,14 +190,15 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | No
         "liens": links or None,
         "tiktok_handle": social.get("tiktok_handle"),
         "youtube_url": social.get("youtube_url"),
-        "email": (profile.get("public_email") or "").lower() or first_email(bio),
+        "email": email,
         "followers": followers,
         "following": profile.get("following_count"),
         "media_count": profile.get("media_count"),
         "est_business": bool(profile.get("is_business")),
         "est_verifie": bool(profile.get("is_verified")),
         "telephone": profile.get("public_phone_number") or profile.get("contact_phone_number") or None,
-        "categorie": profile.get("category_name") or profile.get("category") or None,
+        "categorie": category or None,
+        "signaux": kw.find_signals(f"{bio} {category}", domaine, "creator") or None,
         "ville": profile.get("city_name") or None,
         "pays": pays,
         "partenariats_count": count,
@@ -171,32 +208,59 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int) -> tuple[dict | No
     }, "ok"
 
 
-def search_creators(hiker, search: dict, preset: dict, progress=lambda **kw: None) -> dict:
+def search_creators(hiker, search: dict, preset: dict, progress=lambda **_: None) -> dict:
+    """Cherche des créateurs dans les hashtags du domaine.
+
+    Les hashtags passent dans l'ordre de keywords.order_keywords (saisis à la main, puis par rendement),
+    chacun repris à la page où le passage précédent s'était arrêté ; une ligne keyword_runs est écrite
+    par hashtag utilisé (appels payés, trouvés, nouveaux, exclus, page suivante)."""
     fmin, fmax, wanted = search["followers_min"], search["followers_max"], search["max_results"]
-    tags = preset["hashtags"]
-    if not tags:
+    domaine = search.get("domaine")
+    if not preset.get("hashtags"):
         raise ValueError("Aucun hashtag pour ce domaine : ajoute des mots-clés")
-    candidates = collect_candidates(hiker, tags, wanted * 8)
-    skip = known_handles(list(candidates))
-    todo = [(h, t) for h, t in candidates.items() if h not in skip]
-    checked = found = new = 0
-    for handle, tag in todo:
-        if found >= wanted or checked >= wanted * 8:
-            break
-        profile = hiker.user(handle)
-        checked += 1
-        if not profile:
-            remember(handle, None, "introuvable")
-            continue
-        creator, verdict = build_creator(hiker, profile, fmin, fmax)
-        if not creator:
-            remember(handle, profile.get("follower_count"), verdict)
-            continue
-        creator.update(niche=search["domaine"], source_tag=tag, search_id=search["id"])
-        _, inserted = upsert_creator(creator)
-        found += 1
-        new += int(inserted)
-        if checked % 5 == 0:
-            progress(checked=checked, found=found, new=new)
-    return {"checked": checked, "found": found, "new": new,
+    manual = (preset.get("manuels") or {}).get("hashtags") or []
+    tags = kw.order_keywords("creator", domaine, SOURCE, preset["hashtags"], manual)
+    runs = kw.Runs(search, "creator", SOURCE)
+    checked = found = new = excluded = opposed = 0
+    candidates, skip = {}, set()
+    try:
+        candidates = collect_candidates(hiker, tags, wanted * 8, domaine=domaine,
+                                        cursors=kw.last_cursors("creator", domaine, SOURCE, tags), runs=runs)
+        excluded = sum(r["excluded"] for r in runs.rows.values())
+        blocked = kw.suppressed_handles(list(candidates))          # liste d'opposition : jamais de fiche
+        skip = known_handles(list(candidates)) | blocked
+        opposed = len(blocked)
+        todo = [(h, t) for h, t in candidates.items() if h not in skip]
+        for handle, tag in todo:
+            if found >= wanted or checked >= wanted * 8:
+                break
+            before = hiker.requests
+            profile = hiker.user(handle)
+            checked += 1
+            if not profile:
+                runs.add(tag, calls=hiker.requests - before)
+                remember(handle, None, "introuvable")
+                continue
+            creator, verdict = build_creator(hiker, profile, fmin, fmax, domaine=domaine)
+            runs.add(tag, calls=hiker.requests - before)
+            if not creator:
+                remember(handle, profile.get("follower_count"), verdict)
+                if verdict.startswith("exclu:"):
+                    excluded += 1
+                    runs.add(tag, excluded=1)
+                elif verdict == "opposition":
+                    opposed += 1
+                continue
+            creator.update(niche=domaine, source_tag=tag, source_keyword=tag, search_id=search.get("id"))
+            row, inserted = upsert_creator(creator)
+            if row and not inserted and creator.get("signaux") and row.get("signaux") != creator["signaux"]:
+                update_creator(row["id"], {"signaux": creator["signaux"]})      # la bio a pu changer
+            found += 1
+            new += int(inserted)
+            runs.add(tag, found=1, new=int(inserted))
+            if checked % 5 == 0:
+                progress(checked=checked, found=found, new=new)
+    finally:
+        runs.save()
+    return {"checked": checked, "found": found, "new": new, "exclus": excluded, "opposition": opposed,
             "candidats": len(candidates), "deja_connus": len(skip), "appels_api": hiker.requests}
