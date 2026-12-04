@@ -568,3 +568,167 @@ DO $$ BEGIN
   CREATE TRIGGER contract_templates_updated_at BEFORE UPDATE ON contract_templates
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- ── Fiches complètes : identité légale, réseaux, WhatsApp publié, contacts ─────
+-- Identité légale (API « Recherche d'entreprises » de l'État) et réseaux supplémentaires
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS raison_sociale            TEXT,
+  ADD COLUMN IF NOT EXISTS siret                     VARCHAR(14),
+  ADD COLUMN IF NOT EXISTS adresse_siege             TEXT,
+  ADD COLUMN IF NOT EXISTS dirigeant                 TEXT,          -- « Prénom Nom, Président »
+  ADD COLUMN IF NOT EXISTS legal_checked_at          TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS youtube_url               TEXT,
+  ADD COLUMN IF NOT EXISTS pinterest_url             TEXT,
+  ADD COLUMN IF NOT EXISTS instagram_engagement      NUMERIC(6,3),  -- % sur les 12 dernières publications
+  ADD COLUMN IF NOT EXISTS instagram_dernier_post_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS instagram_checked_at      TIMESTAMPTZ;
+-- WhatsApp : uniquement un numéro PUBLIÉ comme WhatsApp par la marque ou le créateur (lien wa.me, bouton, mention),
+-- au format E.164, avec sa source. Aucune vérification automatique auprès de WhatsApp.
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS whatsapp        TEXT,
+  ADD COLUMN IF NOT EXISTS whatsapp_source TEXT;
+ALTER TABLE creators
+  ADD COLUMN IF NOT EXISTS whatsapp        TEXT,
+  ADD COLUMN IF NOT EXISTS whatsapp_source TEXT;
+-- Champs saisis à la main dans le CRM : le robot ne les remplace jamais
+ALTER TABLE brands   ADD COLUMN IF NOT EXISTS champs_manuels TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS champs_manuels TEXT[] NOT NULL DEFAULT '{}';
+UPDATE brands SET champs_manuels = ARRAY['nom'] WHERE source = 'manuel' AND champs_manuels = '{}';
+
+-- Contacts d'une marque ou d'un créateur (décideur, agent, attaché de presse…) ; un seul contact principal
+CREATE TABLE IF NOT EXISTS contacts (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  brand_id   UUID REFERENCES brands(id)   ON DELETE CASCADE,
+  creator_id UUID REFERENCES creators(id) ON DELETE CASCADE,
+  nom        TEXT,
+  role       TEXT,
+  email      TEXT,
+  telephone  TEXT,
+  whatsapp   TEXT,                        -- E.164, publié comme WhatsApp
+  linkedin   TEXT,
+  source     TEXT,                        -- fiche, manuel, site, registre…
+  principal  BOOLEAN NOT NULL DEFAULT FALSE,
+  notes      TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  CHECK ((brand_id IS NULL) <> (creator_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_brand   ON contacts(brand_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_creator ON contacts(creator_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_principal_brand   ON contacts(brand_id)   WHERE principal AND brand_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_contacts_principal_creator ON contacts(creator_id) WHERE principal AND creator_id IS NOT NULL;
+DO $$ BEGIN
+  CREATE TRIGGER contacts_updated_at BEFORE UPDATE ON contacts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Le décideur déjà connu sur une fiche marque devient son contact principal (rejouable : seulement les
+-- marques sans aucun contact ; supprimer le contact principal vide aussi le décideur de la fiche).
+INSERT INTO contacts (brand_id, nom, role, email, source, principal)
+SELECT b.id, NULLIF(trim(concat_ws(' ', b.prenom_decideur, b.nom_decideur)), ''), 'Décideur', b.email_decideur, 'fiche', TRUE
+FROM brands b
+WHERE (b.prenom_decideur IS NOT NULL OR b.nom_decideur IS NOT NULL OR b.email_decideur IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM contacts c WHERE c.brand_id = b.id);
+
+-- Étape « WhatsApp » d'une séquence : une tâche avec le lien prérempli, envoyé par un humain
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS link TEXT;
+
+-- ── Formulaires de qualification (docs/equipe/formulaires.md) ─────────────────
+-- Un formulaire = des questions (types, correspondances vers la fiche, points) et des réglages (seuil, rendez-vous…).
+CREATE TABLE IF NOT EXISTS forms (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug        TEXT UNIQUE,                       -- modèles fournis par défaut ; NULL pour un formulaire créé à la main
+  public_slug TEXT UNIQUE,                       -- lien générique /f/public/<public_slug> (leads entrants)
+  target      TEXT NOT NULL CHECK (target IN ('brand', 'creator')),
+  titre       TEXT NOT NULL,
+  intro       TEXT,
+  questions   JSONB NOT NULL DEFAULT '[]',
+  settings    JSONB NOT NULL DEFAULT '{}',       -- seuil, fin, rendez_vous, public, tache, alerte
+  is_default  BOOLEAN NOT NULL DEFAULT FALSE,    -- formulaire de {lien_formulaire} pour sa cible
+  active      BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ DEFAULT NOW()
+);
+DO $$ BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_forms_default ON forms(target) WHERE is_default AND active;
+EXCEPTION WHEN unique_violation THEN NULL; END $$;
+DO $$ BEGIN
+  CREATE TRIGGER forms_updated_at BEFORE UPDATE ON forms FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Lien personnel envoyé à un prospect : seule l'empreinte SHA-256 du jeton est stockée.
+CREATE TABLE IF NOT EXISTS form_links (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  form_id      UUID NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+  brand_id     UUID REFERENCES brands(id)   ON DELETE CASCADE,
+  creator_id   UUID REFERENCES creators(id) ON DELETE CASCADE,
+  token_hash   TEXT NOT NULL UNIQUE,
+  channel      TEXT NOT NULL DEFAULT 'copie',    -- email | sequence | copie
+  status       TEXT NOT NULL DEFAULT 'sent',     -- sent | opened | started | completed
+  sent_at      TIMESTAMPTZ DEFAULT NOW(),
+  opened_at    TIMESTAMPTZ,
+  started_at   TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  expires_at   TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_form_links_form    ON form_links(form_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_form_links_brand   ON form_links(brand_id);
+CREATE INDEX IF NOT EXISTS idx_form_links_creator ON form_links(creator_id);
+
+-- Réponses : copie des questions au moment de la réponse, score, ce qui a été reporté sur la fiche.
+CREATE TABLE IF NOT EXISTS form_submissions (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  form_id     UUID REFERENCES forms(id) ON DELETE SET NULL,
+  link_id     UUID REFERENCES form_links(id) ON DELETE SET NULL,
+  brand_id    UUID REFERENCES brands(id)   ON DELETE CASCADE,
+  creator_id  UUID REFERENCES creators(id) ON DELETE CASCADE,
+  form_titre  TEXT,
+  target      TEXT,
+  source      TEXT NOT NULL DEFAULT 'lien',      -- lien | public
+  answers     JSONB NOT NULL DEFAULT '{}',
+  questions   JSONB NOT NULL DEFAULT '[]',
+  score       INTEGER,                           -- sur 100 ; NULL si le formulaire ne note pas
+  hot         BOOLEAN NOT NULL DEFAULT FALSE,
+  applied     JSONB NOT NULL DEFAULT '[]',       -- champs de la fiche remplis ou conservés
+  created_new BOOLEAN NOT NULL DEFAULT FALSE,    -- lead entrant : fiche créée par cette réponse
+  excluded    TEXT,                              -- dans la liste d'exclusion : rien d'automatique
+  consent     BOOLEAN,
+  ip_hash     TEXT,                              -- empreinte salée de l'adresse IP, jamais l'adresse
+  duration_s  INTEGER,
+  seen_at     TIMESTAMPTZ,                       -- alerte « lead chaud » vue dans le CRM
+  created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_form_submissions_form    ON form_submissions(form_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_form_submissions_brand   ON form_submissions(brand_id);
+CREATE INDEX IF NOT EXISTS idx_form_submissions_creator ON form_submissions(creator_id);
+CREATE INDEX IF NOT EXISTS idx_form_submissions_hot     ON form_submissions(created_at DESC) WHERE hot AND seen_at IS NULL;
+
+-- Anti-spam du lien public : envois par adresse IP (empreinte), purgés après un jour.
+CREATE TABLE IF NOT EXISTS form_hits (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  ip_hash    TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_form_hits ON form_hits(ip_hash, created_at);
+
+-- ── Boîte de réception en conversations (une conversation = un prospect) ─────────
+-- Report (« Reportée jusqu'au… »), « Traité » d'un lead sans message (formulaire), suggestion de réponse par l'IA.
+CREATE TABLE IF NOT EXISTS conversation_state (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  brand_id          UUID REFERENCES brands(id)   ON DELETE CASCADE,
+  creator_id        UUID REFERENCES creators(id) ON DELETE CASCADE,
+  snoozed_until     TIMESTAMPTZ,                 -- revient dans « À traiter » à cette date
+  handled_at        TIMESTAMPTZ,                 -- « Traité » : ce qui est arrivé avant ne compte plus
+  suggestion        TEXT,                        -- brouillon proposé par l'IA
+  suggestion_status TEXT,                        -- pending | done | failed
+  suggestion_error  TEXT,
+  suggestion_at     TIMESTAMPTZ,
+  updated_at        TIMESTAMPTZ DEFAULT NOW(),
+  CHECK ((brand_id IS NULL) <> (creator_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_conversation_brand   ON conversation_state(brand_id)   WHERE brand_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_conversation_creator ON conversation_state(creator_id) WHERE creator_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversation_suggest ON conversation_state(updated_at) WHERE suggestion_status = 'pending';
+-- Réponse écrite depuis la boîte de réception : message auquel elle répond (même fil, In-Reply-To)
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to UUID REFERENCES messages(id) ON DELETE SET NULL;

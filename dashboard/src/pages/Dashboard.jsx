@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api'
 import DealsKpis from '../components/Deals'
 import FunnelChart from '../components/FunnelChart'
+import FormAlerts from '../components/forms/FormAlerts'
 import ActivityChart from '../components/charts/ActivityChart'
 import SourcesChart from '../components/charts/SourcesChart'
 import { C, TOOL_ORDER, toolColor } from '../components/charts/ChartKit'
@@ -260,6 +261,13 @@ function Emails({ stats, period, mailConnected }) {
         <Kpi label="Rejets" value={fmtInt(e.bounced)} tone={e.bounced ? 'amber' : undefined}
              sub={`${fmtPct(e.bounce_rate)} des emails envoyés · adresse invalide`} />
       </div>
+
+      {(stats.whatsapp_sent > 0 || stats.dms_sent > 0) && (
+        <p className="text-xs text-tx3">
+          Hors email sur la période : {[stats.dms_sent > 0 && plural(stats.dms_sent, 'DM Instagram', 'DM Instagram'),
+            stats.whatsapp_sent > 0 && `${plural(stats.whatsapp_sent, 'message WhatsApp', 'messages WhatsApp')} envoyé${stats.whatsapp_sent > 1 ? 's' : ''} à la main`].filter(Boolean).join(' · ')}.
+        </p>
+      )}
 
       <ReplyBar email={e} />
 
@@ -552,6 +560,7 @@ export default function Dashboard() {
         <Block source={stats} what="les chiffres du jour" skeleton="h-[108px]">
           {s => <Today stats={s} limit={mail?.daily_limit} />}
         </Block>
+        <FormAlerts />
       </section>
 
       <section aria-label="Affaires" className="space-y-3">

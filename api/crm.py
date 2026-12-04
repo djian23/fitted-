@@ -1,4 +1,6 @@
 """Ce que marques et créateurs ont en commun côté CRM."""
+import re
+
 from fastapi import HTTPException
 
 from db import execute, fetchone
@@ -12,13 +14,17 @@ KINDS = {
         "editable": ["nom", "domaine", "secteur", "ville", "email_contact", "email_decideur", "prenom_decideur",
                      "nom_decideur", "telephone", "instagram_handle", "linkedin_url", "categorie", "adresse", "status",
                      "tiktok_handle", "facebook_url", "description", "code_postal",
-                     "montant_estime", "commission_pct", "probabilite", "signature_prevue", "motif_perte"],
+                     "montant_estime", "commission_pct", "probabilite", "signature_prevue", "motif_perte",
+                     "whatsapp", "youtube_url", "pinterest_url", "contact_url", "raison_sociale", "siren", "siret",
+                     "adresse_siege", "dirigeant"],
         "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC", "nom": "lower(nom)",
                   "followers": "instagram_followers DESC NULLS LAST", "domaine": "secteur NULLS LAST, score DESC"},
         "export": ["nom", "secteur", "status", "score", "domaine", "email_contact", "email_decideur", "prenom_decideur",
                    "nom_decideur", "telephone", "instagram_handle", "instagram_followers", "linkedin_url", "categorie", "ville",
                    "adresse", "code_postal", "note_google", "avis_google", "google_maps_url", "est_ecommerce", "plateforme", "a_pub_meta",
                    "nb_pubs_meta", "tiktok_handle", "facebook_url", "contact_url", "siren", "code_naf", "date_creation", "effectif",
+                   "raison_sociale", "siret", "adresse_siege", "dirigeant", "whatsapp", "whatsapp_source", "youtube_url",
+                   "pinterest_url", "instagram_engagement", "instagram_dernier_post_at",
                    "chiffre_affaires", "annee_ca", "description", "montant_estime", "commission_pct", "probabilite",
                    "signature_prevue", "motif_perte", "source", "created_at"],
     },
@@ -28,13 +34,14 @@ KINDS = {
         "statuses": ["discovered", "qualified", "contacted", "replied", "registered", "lost"],
         "search": ["instagram_handle", "nom", "email", "bio", "ville"],
         "editable": ["nom", "niche", "ville", "email", "telephone", "website", "status", "followers", "tiktok_handle", "youtube_url",
-                     "motif_perte"],
+                     "motif_perte", "whatsapp"],
         "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC", "nom": "instagram_handle",
                   "followers": "followers DESC NULLS LAST", "engagement": "engagement_rate DESC NULLS LAST",
                   "domaine": "niche NULLS LAST, score DESC"},
         "export": ["instagram_handle", "nom", "niche", "status", "score", "followers", "engagement_rate", "avg_views",
                    "avg_likes", "avg_comments", "partenariats_count", "marques_partenaires", "email", "telephone", "website",
                    "tiktok_handle", "youtube_url", "liens", "posts_par_semaine", "part_reels", "dernier_post_at", "hashtags",
+                   "whatsapp", "whatsapp_source",
                    "categorie", "ville", "pays", "bio", "created_at"],
     },
 }
@@ -77,3 +84,33 @@ def set_status(kind: str, pid, old: str, new: str):
     log(kind, pid, "status", f"Statut : {STATUS_FR.get(old, old)} → {STATUS_FR.get(new, new)}")
     if new in CLOSED:
         execute(f"UPDATE prospect_sequences SET status = 'stopped' WHERE {k['col']} = %s AND status = 'active'", [str(pid)])
+
+
+def phone_e164(raw) -> str | None:
+    """Même règle que le robot (worker/textutils.py, phone_e164) : « 06 12 34 56 78 » → « +33612345678 »."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"\(0\)", "", s)
+    plus = s.startswith("+")
+    digits = re.sub(r"\D", "", s)
+    if not plus and digits.startswith("00"):
+        digits, plus = digits[2:], True
+    if not plus:
+        if len(digits) == 10 and digits.startswith("0"):
+            digits = "33" + digits[1:]
+        elif not (len(digits) == 11 and digits.startswith("33")) and len(digits) < 10:
+            return None
+    if digits.startswith("330") and len(digits) == 12:
+        digits = "33" + digits[3:]
+    if not 8 <= len(digits) <= 15 or digits.startswith("0") or (digits.startswith("33") and len(digits) != 11):
+        return None
+    return "+" + digits
+
+
+def mark_manual(kind: str, pid, fields) -> None:
+    """Ces champs ont été saisis à la main : le robot ne les remplacera plus (colonne champs_manuels)."""
+    fields = [f for f in fields if f != "status"]
+    if fields:
+        execute(f"UPDATE {KINDS[kind]['table']} SET champs_manuels = ARRAY(SELECT DISTINCT unnest(champs_manuels || %s::text[])) "
+                "WHERE id = %s", [list(fields), str(pid)])

@@ -3,11 +3,12 @@ import { api, notifyChanged } from '../../api'
 import { SOURCE_LABELS, domainLabel } from '../../lib/domains'
 import DomainOptions from '../DomainOptions'
 import { Alert, CopyButton, Field, Kpi, Section, fmtDate, fmtInt, fmtNum, fmtPct, timeAgo } from '../ui'
-import { CopyIcon, ExtLink, Icon, dayShort, instaUrl, telUrl, webLabel, webUrl } from './outils'
+import { fmtPhone, toE164 } from '../../lib/whatsapp'
+import { MobileChip } from './Identite'
+import { CopyIcon, ExtLink, Icon, dayShort, instaUrl, sirenUrl, telUrl, tiktokUrl, webLabel, webUrl } from './outils'
 
 const has = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
 const yesNo = (v) => (v == null ? null : v ? 'Oui' : 'Non')
-const tiktokUrl = (h) => `https://www.tiktok.com/@${String(h).replace(/^@/, '')}`
 // 1 250 000 → « 1,25 M€ », 800 000 → « 800 k€ »
 function euros(n) {
   n = Number(n)
@@ -61,11 +62,21 @@ function Mail({ value }) {
   return <><a href={`mailto:${value}`} className="link break-all">{value}</a><CopyIcon text={value} label="Copier l’email" /></>
 }
 function Phone({ value }) {
-  return <><a href={telUrl(value)} className="link tabular-nums">{value}</a><CopyIcon text={value} label="Copier le téléphone" /></>
+  return <><a href={telUrl(value)} className="link tabular-nums">{fmtPhone(value)}</a><MobileChip value={value} /><CopyIcon text={value} label="Copier le téléphone" /></>
 }
+function WhatsApp({ value, source }) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span className="tabular-nums">{fmtPhone(value)}</span>
+      {source && <span className="text-xs text-tx3">publié · {source}</span>}
+    </span>
+  )
+}
+// Lignes facultatives : leur absence n'est pas signalée dans « Infos manquantes »
+const OPTIONAL = new Set(['WhatsApp', 'YouTube', 'Pinterest', 'TikTok', 'Facebook', 'Page contact', 'SIRET', 'Siège', 'Dirigeant',
+  'Raison sociale', 'Engagement Instagram', 'Autres liens', 'Code NAF', 'Date de création', 'Effectif', 'Site réalisé avec'])
 
 function brandGroups(p) {
-  const decideur = [p.prenom_decideur, p.nom_decideur].filter(Boolean).join(' ')
   return [
     ['Affaire', [
       ['Montant estimé', p.montant_estime, v => `${fmtInt(v)} € HT`],
@@ -77,21 +88,36 @@ function brandGroups(p) {
     ['Contact', [
       ['Site web', p.domaine, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['Email de contact', p.email_contact, v => <Mail value={v} />],
-      ['Décideur', decideur],
-      ['Email du décideur', p.email_decideur, v => <Mail value={v} />],
       ['Téléphone', p.telephone, v => <Phone value={v} />],
+      ['WhatsApp', p.whatsapp, v => <WhatsApp value={v} source={p.whatsapp_source} />],
       ['Instagram', p.instagram_handle || (has(p.instagram_followers) ? '' + p.instagram_followers : null), () => (
         <span>
           {p.instagram_handle && <ExtLink href={instaUrl(p.instagram_handle)}>@{p.instagram_handle}</ExtLink>}
           {has(p.instagram_followers) && <span className="text-tx2 tabular-nums">{p.instagram_handle && ' · '}{fmtInt(p.instagram_followers)} abonnés</span>}
         </span>
       )],
+      ['Engagement Instagram', p.instagram_engagement, v => (
+        <span className="tabular-nums">
+          {fmtPct(v)} sur les dernières publications
+          {has(p.instagram_dernier_post_at) && <span className="text-tx2"> · dernière {timeAgo(p.instagram_dernier_post_at)}</span>}
+        </span>
+      )],
       ['TikTok', p.tiktok_handle, v => <ExtLink href={tiktokUrl(v)}>@{v}</ExtLink>],
       ['Facebook', p.facebook_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['LinkedIn', p.linkedin_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['YouTube', p.youtube_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['Pinterest', p.pinterest_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['Page contact', p.contact_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
     ]],
     ['Entreprise', [
+      ['Raison sociale', p.raison_sociale],
+      ['SIREN', p.siren, v => (
+        <a href={sirenUrl(v)} target="_blank" rel="noopener noreferrer" className="link font-mono tabular-nums"
+          title="Voir l’entreprise sur l’annuaire des entreprises (data.gouv.fr)">{v}</a>
+      )],
+      ['SIRET', p.siret, v => <span className="font-mono tabular-nums">{v}</span>],
+      ['Siège', p.adresse_siege],
+      ['Dirigeant', p.dirigeant],
       ['Ville', [p.code_postal, p.ville].filter(Boolean).join(' ') || null],
       ['Adresse', p.adresse, v => <ExtLink href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v)}`}>{v}</ExtLink>],
       ['Catégorie', p.categorie],
@@ -112,7 +138,6 @@ function brandGroups(p) {
       )],
       ['Effectif', p.effectif],
       ['Chiffre d’affaires', p.chiffre_affaires, v => <span className="tabular-nums">{euros(v)}{has(p.annee_ca) && ` (${p.annee_ca})`}</span>],
-      ['SIREN', p.siren, v => <span className="font-mono tabular-nums">{v}</span>],
       ['Code NAF', p.code_naf, v => <span className="font-mono">{v}</span>],
       ['Date de création', p.date_creation, v => fmtDate(v)],
     ]],
@@ -132,6 +157,7 @@ function creatorGroups(p) {
       ['Instagram', p.instagram_handle, v => <ExtLink href={instaUrl(v)}>@{v}</ExtLink>],
       ['Email', p.email, v => <Mail value={v} />],
       ['Téléphone', p.telephone, v => <Phone value={v} />],
+      ['WhatsApp', p.whatsapp, v => <WhatsApp value={v} source={p.whatsapp_source} />],
       ['Site ou lien', p.website, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['Autres liens', (p.liens || []).filter(l => l !== p.website), list => (
         <span className="flex flex-col gap-0.5 min-w-0">{list.map(l => <ExtLink key={l} href={webUrl(l)}>{webLabel(l)}</ExtLink>)}</span>
@@ -207,7 +233,7 @@ export function AiInsight({ kind, p }) {
 
 export function Infos({ kind, p, onEdit }) {
   const groups = kind === 'brand' ? brandGroups(p) : creatorGroups(p)
-  const missing = groups.filter(([title]) => title !== 'Affaire' && title !== 'Suivi').flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note').map(([label]) => label))
+  const missing = groups.filter(([title]) => title !== 'Affaire' && title !== 'Suivi').flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note' && !OPTIONAL.has(label)).map(([label]) => label))
   return (
     <Section title="Coordonnées et infos" right={
       <button className="btn-ghost btn-sm" onClick={onEdit}><Icon name="pencil" size={13} />Modifier</button>
@@ -249,14 +275,21 @@ const FIELDS = {
     { key: 'instagram_handle', label: 'Instagram', placeholder: '@marque' },
     { key: 'email_contact', label: 'Email de contact', type: 'email' },
     { key: 'telephone', label: 'Téléphone', type: 'tel' },
-    { key: 'prenom_decideur', label: 'Prénom du décideur' },
-    { key: 'nom_decideur', label: 'Nom du décideur' },
-    { key: 'email_decideur', label: 'Email du décideur', type: 'email' },
-    { key: 'linkedin_url', label: 'LinkedIn', placeholder: 'linkedin.com/in/…', mode: 'url' },
+    { key: 'whatsapp', label: 'WhatsApp publié', type: 'tel', placeholder: '+33 6…' },
+    { key: 'linkedin_url', label: 'LinkedIn', placeholder: 'linkedin.com/company/…', mode: 'url' },
     { key: 'tiktok_handle', label: 'TikTok', placeholder: '@marque' },
+    { key: 'facebook_url', label: 'Facebook', placeholder: 'facebook.com/…', mode: 'url' },
+    { key: 'youtube_url', label: 'YouTube', placeholder: 'youtube.com/@…', mode: 'url' },
+    { key: 'pinterest_url', label: 'Pinterest', placeholder: 'pinterest.fr/…', mode: 'url' },
+    { key: 'contact_url', label: 'Page contact', placeholder: 'marque.fr/contact', mode: 'url' },
     { key: 'ville', label: 'Ville' },
     { key: 'categorie', label: 'Catégorie' },
     { key: 'adresse', label: 'Adresse', wide: true },
+    { key: 'raison_sociale', label: 'Raison sociale', section: 'Entreprise' },
+    { key: 'siren', label: 'SIREN', placeholder: '9 chiffres', mode: 'numeric' },
+    { key: 'siret', label: 'SIRET', placeholder: '14 chiffres', mode: 'numeric' },
+    { key: 'dirigeant', label: 'Dirigeant' },
+    { key: 'adresse_siege', label: 'Siège', wide: true },
     { key: 'montant_estime', label: 'Montant estimé (€ HT)', type: 'number', placeholder: '5000', section: 'Affaire' },
     { key: 'commission_pct', label: 'Commission Fitted (%)', type: 'number', placeholder: '20', max: 100 },
     { key: 'probabilite', label: 'Probabilité de signer (%)', type: 'number', placeholder: 'Selon l’étape', max: 100 },
@@ -268,8 +301,10 @@ const FIELDS = {
     { key: 'niche', label: 'Domaine', type: 'domain' },
     { key: 'email', label: 'Email', type: 'email' },
     { key: 'telephone', label: 'Téléphone', type: 'tel' },
+    { key: 'whatsapp', label: 'WhatsApp publié', type: 'tel', placeholder: '+33 6…' },
     { key: 'website', label: 'Site ou lien', placeholder: 'linktr.ee/…', mode: 'url' },
     { key: 'tiktok_handle', label: 'TikTok', placeholder: '@compte' },
+    { key: 'youtube_url', label: 'YouTube', placeholder: 'youtube.com/@…', mode: 'url' },
     { key: 'ville', label: 'Ville' },
     { key: 'followers', label: 'Abonnés', type: 'number' },
     { key: 'motif_perte', label: 'Motif de perte', placeholder: 'Ex. : ne fait pas de collaborations rémunérées', wide: true },
@@ -301,6 +336,11 @@ export function EditForm({ kind, p, onClose }) {
         if (f.max != null && v > f.max) throw new Error(`${f.label} : ${f.max} au maximum.`)
       }
       if (f.type === 'date') v = v || null
+      if (f.key === 'siren' || f.key === 'siret') {
+        v = v.replace(/\s/g, '')
+        if (v && !new RegExp(`^\\d{${f.key === 'siren' ? 9 : 14}}$`).test(v)) throw new Error(`${f.label} : ${f.key === 'siren' ? 9 : 14} chiffres attendus.`)
+      }
+      if (f.key === 'whatsapp' && v && !toE164(v)) throw new Error('WhatsApp : numéro illisible, écris-le avec l’indicatif (+33 6…).')
       const before = p[f.key] ?? (f.type === 'number' ? null : '')
       if (v !== before) out[f.key] = v
     }

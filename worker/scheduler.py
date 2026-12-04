@@ -26,7 +26,8 @@ def create_scheduler() -> BlockingScheduler:
     s.add_job(_score_all,       "interval", minutes=5,  id="score_all")
     s.add_job(_poll_replies,    "interval", minutes=10, id="poll_replies")
     s.add_job(_enrich_websites, "interval", minutes=30, id="enrich_websites")
-    s.add_job(_send_sequences,  CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"), id="send_sequences")
+    s.add_job(_send_sequences_on_time, CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"), id="send_sequences")
+    s.add_job(_reply_reminders, "interval", minutes=15, id="reply_reminders")
     s.add_job(_recurring,       CronTrigger(hour=2, minute=30), id="recurring_searches")
     s.add_job(_analyse,         "interval", minutes=20, id="analyse_ia")
     return s
@@ -60,6 +61,27 @@ def _send_sequences():
     from outreach.sequences import auto_enroll, process_sequences
     auto_enroll()
     process_sequences()
+
+
+def _send_sequences_on_time():
+    """Créneau automatique : seulement un jour ouvré, hors jours fériés français (le lancement à la main reste possible)."""
+    from calendar_fr import is_office_time
+    if not is_office_time():
+        logger.info("Jour férié ou hors heures de bureau (Paris) : pas d'envoi de séquence")
+        return
+    _send_sequences()
+
+
+def _reply_reminders():
+    """Réponse positive sans réponse depuis 2 heures ouvrées : tâche « Répondre aujourd'hui »."""
+    from outreach.followups import reply_reminders
+    reply_reminders()
+
+
+def _suggest_replies():
+    """« Suggérer une réponse » demandé depuis la boîte de réception (IA gratuite)."""
+    from outreach.suggest import suggest_replies
+    suggest_replies()
 
 
 def _poll_replies():
@@ -113,6 +135,7 @@ MANUAL_JOBS = {
     "poll_replies": _poll_replies,
     "recurring_searches": _recurring,
     "analyse_ia": _analyse,
+    "suggest_replies": _suggest_replies,
 }
 
 

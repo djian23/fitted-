@@ -46,8 +46,12 @@ const HINTS = {
   '{handle}':  { brand: 'Compte Instagram de la marque, avec le @.', creator: 'Compte Instagram du créateur, avec le @.' },
   '{site}':    { brand: 'Site web de la marque (ex. marque.fr).', creator: 'Site web indiqué sur le profil.' },
   '{abonnes}': { brand: null, creator: 'Nombre d’abonnés (ex. 18 400). Vide s’il n’est pas connu : évite « {abonnes} abonnés » dans une phrase.' },
+  '{lien_formulaire}': {
+    brand: 'Lien personnel vers le questionnaire de qualification par défaut (page Formulaires), créé à l’envoi : la marque répond en 2 minutes, la fiche se complète et un lead chaud crée une tâche.',
+    creator: 'Lien personnel vers le formulaire d’inscription créateur par défaut (page Formulaires), créé à l’envoi et pré-rempli avec ce que la fiche connaît déjà.',
+  },
 }
-const ORDER = ['{accroche}', '{prenom}', '{marque}', '{domaine}', '{ville}', '{handle}', '{site}', '{nom}', '{abonnes}']
+const ORDER = ['{accroche}', '{prenom}', '{marque}', '{domaine}', '{ville}', '{handle}', '{site}', '{nom}', '{abonnes}', '{lien_formulaire}']
 
 /** Variables utilisables pour une cible ('brand' | 'creator'), {accroche} en premier. */
 export function variablesFor(target) {
@@ -152,6 +156,11 @@ export function accroche(kind, p, label) {
       if (pubs > 1) return `J'ai repéré ${pubs} publicités en cours pour ${nom} sur Instagram et Facebook`
       return `J'ai vu ${que(nom)} fait déjà de la publicité sur Instagram et Facebook`
     }
+    const engagement = num(p.instagram_engagement)
+    if (handle && engagement >= 1) {   // mesuré sur ses 12 dernières publications (worker/enrichment/profiles.py)
+      const taux = (Math.floor(engagement * 10 + 0.5) / 10).toFixed(1).replace('.', ',')
+      return `J'ai remarqué que votre compte Instagram @${handle} a un taux d'engagement de ${taux} % sur ses dernières publications`
+    }
     for (const [pattern, fait] of BRAND_SIGNALS) {
       if (signaux.some(s => pattern.test(s))) return `J'ai vu ${que(nom)} ${fait}`
     }
@@ -199,6 +208,9 @@ export function accroche(kind, p, label) {
   return ville ? `${contenu}, et j'ai vu que tu es à ${ville}` : contenu
 }
 
+// Aperçu seulement : le vrai lien personnel est créé par le robot au moment de l'envoi
+const FORM_LINK_SAMPLE = 'https://fitted.fr/f/…'
+
 export function variablesOf(kind, p) {
   const slug = kind === 'brand' ? p.secteur : p.niche
   const label = slug ? domainLabel(slug) : ''
@@ -208,6 +220,7 @@ export function variablesOf(kind, p) {
     return {
       prenom: p.prenom_decideur, nom: p.nom_decideur, marque: p.nom, domaine: label.toLowerCase(), ville: p.ville,
       site: p.domaine, accroche: hook, handle: p.instagram_handle ? `@${p.instagram_handle}` : '',
+      lien_formulaire: FORM_LINK_SAMPLE,
     }
   }
   const first = (p.nom || '').split(/\s+/).filter(Boolean)[0] || ''
@@ -217,6 +230,7 @@ export function variablesOf(kind, p) {
     prenom, nom: p.nom, marque: '', domaine: label.toLowerCase(), accroche: hook, ville: p.ville, site: p.website,
     handle: `@${p.instagram_handle}`,
     abonnes: p.followers ? String(p.followers).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : '',
+    lien_formulaire: FORM_LINK_SAMPLE,
   }
 }
 
@@ -663,6 +677,26 @@ export const TEMPLATES = [
     titre: `DM Instagram · ${s.court}`, resume: `Version courte : ${s.createur.resume.charAt(0).toLowerCase()}${s.createur.resume.slice(1)}`,
     marques: s.createur.dm, exemple: s.createur.dmExemple,
   })),
+
+  /* ── Questionnaire : le prospect se qualifie en 2 minutes ({lien_formulaire}, lien personnel créé à l'envoi) ── */
+  {
+    id: 'marques-questionnaire', cible: 'brand', canal: 'email', groupe: null, domaine: null, court: 'questionnaire',
+    titre: 'Marques · questionnaire 2 minutes', nom: 'Marques · questionnaire 2 minutes',
+    resume: 'Courte : propose 2 minutes de questions (objectif, budget, calendrier) plutôt qu’un appel. Les réponses complètent la fiche et un lead chaud crée une tâche.',
+    steps: [
+      email('2 minutes pour nous dire ce que vous cherchez', 'Bonjour {prenom},\n\n{accroche}. Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, de 5 000 à 100 000 abonnés, pour des marques comme {marque}.\n\nPlutôt qu’un long échange, voici 2 minutes de questions sur votre objectif, votre budget et votre calendrier :\n{lien_formulaire}\n\nÀ partir de vos réponses, je vous propose trois profils adaptés. Ou préférez-vous simplement répondre à cet email ?'),
+      email('', 'Bonjour {prenom},\n\nJe vous renvoie le questionnaire, il prend 2 minutes :\n{lien_formulaire}\n\nSi ce n’est pas d’actualité, un simple « non merci » suffit. Est-ce un sujet pour {marque} en ce moment ?', 5),
+    ],
+  },
+  {
+    id: 'createurs-questionnaire', cible: 'creator', canal: 'email', groupe: null, domaine: null, court: 'questionnaire',
+    titre: 'Créateurs · inscription en 2 minutes', nom: 'Créateurs · inscription en 2 minutes',
+    resume: 'Courte : invite le créateur à remplir le formulaire d’inscription, pré-rempli avec ce que sa fiche connaît déjà.',
+    steps: [
+      email('2 minutes pour nous dire ce que tu cherches', 'Salut {prenom},\n\n{accroche}. Chez Fitted, on met en relation des profils comme le tien avec des marques {domaine}.\n\nPour te proposer des collabs qui te ressemblent, dis-nous en 2 minutes ce que tu fais et ce que tu cherches :\n{lien_formulaire}\n\nC’est gratuit, et tu choisis les marques avec qui tu travailles. Ça te tente ?'),
+      email('', 'Salut {prenom},\n\nJe te renvoie le lien une seule fois, ça prend 2 minutes :\n{lien_formulaire}\n\nSi ce n’est pas le moment, aucun souci, c’est mon dernier message. Ça t’intéresse ?', 5),
+    ],
+  },
 ]
 
 /**
@@ -696,3 +730,14 @@ export function templateById(id) {
     : `Créateurs ${label} · ${t.canal === 'email' ? 'invitation' : 'DM Instagram'}`
   return { ...t, domaine: slug, nom: cap(nom) }
 }
+
+/* ───────── WhatsApp (envoi à la main, depuis le téléphone) ─────────
+   Message court (moins de 60 mots), qui reprend l'accroche, une seule question à la fin ;
+   vouvoiement pour une marque, tutoiement pour un créateur ; possibilité de refuser écrite dans le message.
+   Aucun envoi automatique : le bouton de la fiche ouvre wa.me avec ce texte, l'humain relit et envoie. */
+export const WHATSAPP_TEMPLATES = {
+  brand: plain('Bonjour {prenom},\n{accroche}. Chez Fitted, nous sélectionnons pour {marque} des créateurs et créatrices {domaine} vérifiés, de 5 000 à 100 000 abonnés. Si ce n’est pas le sujet, un simple « non merci » suffit. Puis-je vous envoyer trois profils ?'),
+  creator: plain('Salut {prenom} ! {accroche}. Chez Fitted, on met en relation des profils comme le tien avec des marques {domaine}. C’est gratuit et tu choisis tes collabs. Si ce n’est pas pour toi, dis-le simplement. Je t’envoie le lien ?'),
+}
+/** Message WhatsApp personnalisé pour une fiche (accroche de l'IA ou par règles, comme les séquences). */
+export const whatsappText = (kind, p) => render(WHATSAPP_TEMPLATES[kind] || '', variablesOf(kind, p))

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import { api, auth } from '../api'
 import { contractsApi } from '../lib/contracts-api'
+import { formsApi } from '../lib/forms-api'
 import Logo from './Logo'
 import { useOnChanged } from './ui'
 
@@ -20,6 +21,7 @@ const GROUPS = [
     { to: '/inbox',     label: 'Messages',       icon: 'inbox', badge: 'to_handle' },
     { to: '/sequences', label: 'Séquences',      icon: 'list' },
     { to: '/contracts', label: 'Contrats',       icon: 'doc', badge: 'contracts_pending' },
+    { to: '/forms',     label: 'Formulaires',    icon: 'form', badge: 'forms_hot' },
   ]],
   ['Configuration', [
     { to: '/settings',  label: 'Réglages',       icon: 'cog' },
@@ -29,8 +31,9 @@ const GROUPS = [
 export default function Sidebar({ open, onClose }) {
   const [counts, setCounts] = useState({})
   const load = useCallback(() => {
-    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending }))).catch(() => {})
+    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending, forms_hot: c.forms_hot }))).catch(() => {})
     contractsApi.summary().then(s => setCounts(c => ({ ...c, contracts_pending: s.pending }))).catch(() => {})
+    formsApi.alerts().then(s => setCounts(c => ({ ...c, forms_hot: s.count }))).catch(() => {})
   }, [])
   useEffect(() => {
     load()
@@ -99,6 +102,7 @@ const PATHS = {
   inbox:  <><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></>,
   list:   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>,
   doc:    <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></>,
+  form:   <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></>,
   cog:    <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></>,
 }
 function Icon({ name, className }) {

@@ -15,6 +15,8 @@ import Sequences from './pages/Sequences'
 import Settings from './pages/Settings'
 import Contracts from './pages/Contracts'
 import Sign from './pages/Sign'
+import Forms from './pages/Forms'
+import FormPublic from './pages/FormPublic'
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.get()))
@@ -29,6 +31,10 @@ export default function App() {
 
   // Page publique de signature : s'affiche sans être connecté au CRM
   if (pathname.startsWith('/signer/')) return <Routes><Route path="/signer/:token" element={<Sign />} /></Routes>
+  // Pages publiques des formulaires (lien personnel ou lien public) : sans connexion au CRM
+  if (pathname.startsWith('/f/')) {
+    return <Routes><Route path="/f/public/:slug" element={<FormPublic />} /><Route path="/f/:token" element={<FormPublic />} /></Routes>
+  }
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   return (
@@ -61,6 +67,7 @@ export default function App() {
             <Route path="/sequences" element={<Sequences />} />
             <Route path="/settings"  element={<Settings />} />
             <Route path="/contracts" element={<Contracts />} />
+            <Route path="/forms"     element={<Forms />} />
             <Route path="/brands"    element={<Navigate to="/prospects?type=brand" replace />} />
             <Route path="/creators"  element={<Navigate to="/prospects?type=creator" replace />} />
             <Route path="/jobs"      element={<Navigate to="/settings" replace />} />

@@ -107,6 +107,10 @@ def accroche(kind: str, p: dict, label: str) -> str:
             if pubs > 1:
                 return f"J'ai repéré {pubs} publicités en cours pour {nom} sur Instagram et Facebook"
             return f"J'ai vu {_que(nom)} fait déjà de la publicité sur Instagram et Facebook"
+        engagement = _num(p.get("instagram_engagement"))
+        if handle and engagement >= 1:     # mesuré sur ses 12 dernières publications (enrichment/profiles.py)
+            taux = f"{math.floor(engagement * 10 + 0.5) / 10:.1f}".replace(".", ",")
+            return f"J'ai remarqué que votre compte Instagram @{handle} a un taux d'engagement de {taux} % sur ses dernières publications"
         for pattern, fait in BRAND_SIGNALS:
             if any(re.search(pattern, s) for s in signaux):
                 return f"J'ai vu {_que(nom)} {fait}"
@@ -154,6 +158,9 @@ def accroche(kind: str, p: dict, label: str) -> str:
     return f"{contenu}, et j'ai vu que tu es à {ville}" if ville else contenu
 
 
+from outreach.form_links import FormLink, redact as redact_form_links, redact_message  # noqa: E402  {lien_formulaire}
+
+
 def variables(kind: str, p: dict) -> dict:
     domaine = p.get("secteur") if kind == "brand" else p.get("niche")
     label = (DOMAINS.get(domaine) or {}).get("label", domaine or "")
@@ -162,12 +169,14 @@ def variables(kind: str, p: dict) -> dict:
     if kind == "brand":
         return {"prenom": p.get("prenom_decideur"), "nom": p.get("nom_decideur"), "marque": p.get("nom"),
                 "domaine": label.lower(), "ville": p.get("ville"), "site": p.get("domaine"), "accroche": hook,
-                "handle": f"@{p['instagram_handle']}" if p.get("instagram_handle") else ""}
+                "handle": f"@{p['instagram_handle']}" if p.get("instagram_handle") else "",
+                "lien_formulaire": FormLink(kind, p)}
     first = ((p.get("nom") or "").split() or [""])[0]
     prenom = first.title() if first.isalpha() and 2 <= len(first) <= 15 else ""
     return {"prenom": prenom, "nom": p.get("nom"), "marque": "", "domaine": label.lower(), "accroche": hook,
             "ville": p.get("ville"), "site": p.get("website"), "handle": f"@{p['instagram_handle']}",
-            "abonnes": f"{p['followers']:,}".replace(",", " ") if p.get("followers") else ""}
+            "abonnes": f"{p['followers']:,}".replace(",", " ") if p.get("followers") else "",
+            "lien_formulaire": FormLink(kind, p)}
 
 
 def footer(kind: str = "brand") -> str:
@@ -287,8 +296,9 @@ def _advance(ps: dict, steps: list, idx: int):
     nxt = idx + 1
     if nxt < len(steps):
         delay = max(1, int(steps[nxt].get("delay_days") or 3))
+        from calendar_fr import next_office_slot          # relance un jour ouvré (ni week-end ni jour férié), 9 h - 18 h
         execute("UPDATE prospect_sequences SET current_step = %s, attempts = 0, last_error = NULL, next_send_at = %s "
-                "WHERE id = %s", [nxt, datetime.now(timezone.utc) + timedelta(days=delay), ps["id"]])
+                "WHERE id = %s", [nxt, next_office_slot(datetime.now(timezone.utc) + timedelta(days=delay)), ps["id"]])
     else:
         execute("UPDATE prospect_sequences SET status = 'completed', current_step = %s WHERE id = %s", [nxt, ps["id"]])
 
@@ -318,7 +328,7 @@ def send_step_email(mailer, cfg: dict, ps: dict, kind: str, p: dict, step: dict,
     to_name = " ".join(x for x in (v.get("prenom"), v.get("nom") if kind == "brand" else None) if x) or p.get("nom") or ""
     msg = compose(cfg, to, to_name, subject, body, reply_to_id=(previous or {}).get("external_id"), unsubscribe=True)
     record = {"type": "email", "direction": "outbound", col: p["id"], "sequence_id": ps["sequence_id"], "step": idx + 1,
-              "subject": subject, "body": body, "to_email": to, "from_email": cfg["email"]}
+              "subject": subject, "body": redact_form_links(body), "to_email": to, "from_email": cfg["email"]}
     try:
         result = mailer.send(msg, thread_ref=(previous or {}).get("thread_ref") if cfg["mode"] == "google" else None)
     except RecipientError as e:          # trace dans la fiche : on voit quelle adresse a été refusée et pourquoi
@@ -364,6 +374,8 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
             if not p or p["status"] in CLOSED or idx >= len(steps):
                 execute("UPDATE prospect_sequences SET status = %s WHERE id = %s",
                         ["completed" if idx >= len(steps) else "stopped", ps["id"]])
+                continue
+            if steps[idx].get("canal") == "whatsapp":    # étape manuelle : une tâche (outreach/whatsapp.py), pas d'email
                 continue
             if not _claim(ps):                           # déjà pris par un autre passage
                 continue
@@ -463,6 +475,8 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
         if not p or p["status"] in CLOSED or idx >= len(steps):
             execute("UPDATE prospect_sequences SET status = 'stopped' WHERE id = %s", [ps["id"]])
             continue
+        if steps[idx].get("canal") == "whatsapp":        # étape manuelle : une tâche (outreach/whatsapp.py), pas de DM
+            continue
         if not p.get("instagram_pk"):
             _fail(ps, "Identifiant Instagram inconnu", final=True)
             continue
@@ -489,7 +503,7 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
             logger.error(f"DM @{p['instagram_handle']} : {e}")
             break
         save_message({"type": "instagram_dm", "direction": "outbound", "status": "sent", "creator_id": p["id"],
-                      "sequence_id": ps["sequence_id"], "step": idx + 1, "body": text,
+                      "sequence_id": ps["sequence_id"], "step": idx + 1, "body": redact_form_links(text),
                       "external_id": thread_id, "sent_at": datetime.now(timezone.utc)})
         sent += 1
         _advance(ps, steps, idx)
@@ -513,6 +527,8 @@ def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mai
 
 def _process_sequences(max_emails, max_dms, pause, mailer, cfg, dm_sender, dm_reply_checker) -> dict:
     sent = {"email": 0, "instagram_dm": 0}
+    from outreach.whatsapp import whatsapp_steps     # étapes WhatsApp : une tâche avec le lien, rien n'est envoyé
+    whatsapp_steps()
     cfg = cfg or load_config()
 
     # Emails
@@ -562,7 +578,9 @@ def send_queued(mailer=None, cfg=None) -> int:
                 if why:
                     raise Skip(f"Pas envoyé : {why[0].lower()}{why[1:]}")
                 mailer = mailer or get_mailer(cfg)
-                last = fetchone(
+                # Réponse écrite depuis la boîte de réception : dans le fil du message auquel on répond (reply_to)
+                last = (fetchone("SELECT external_id, thread_ref FROM messages WHERE id = %s AND external_id IS NOT NULL",
+                                 [m["reply_to"]]) if m.get("reply_to") else None) or fetchone(
                     f"SELECT external_id, thread_ref FROM messages WHERE {col} = %s AND id <> %s AND external_id IS NOT NULL "
                     "AND type = 'email' AND status IN ('sent', 'received') ORDER BY created_at DESC LIMIT 1", [m[col], m["id"]])
                 msg = compose(cfg, m["to_email"], "", m["subject"] or "Fitted", with_footer(m["body"], cfg, opt_out=False),
@@ -572,6 +590,7 @@ def send_queued(mailer=None, cfg=None) -> int:
                         "sent_at = NOW(), error = NULL WHERE id = %s",
                         [result["external_id"], (last or {}).get("thread_ref") or result["thread_ref"], cfg["email"], m["id"]])
                 _queued_retry.pop(m["id"], None)
+                redact_message(m["id"])                         # lien personnel de formulaire : jeton masqué une fois parti
                 set_mail_health("ok")
                 _mark_contacted(kind, {"id": m[col]})
                 done += 1

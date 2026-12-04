@@ -15,6 +15,11 @@ const PATHS = {
   dot:      <circle cx="12" cy="12" r="3" />,
   plus:     <path d="M12 5v14M5 12h14" />,
   pencil:   <><path d="M4 20h4L19 9l-4-4L4 16v4Z" /></>,
+  whatsapp: <><path d="M4 20l1.4-4.2A8 8 0 1 1 8.4 18.8Z" /><path d="M9 9.5c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 1a4 4 0 0 1-2-2l1-1-1-2Z" /></>,
+  phone:    <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2Z" />,
+  user:     <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+  trash:    <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>,
+  star:     <path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z" />,
 }
 
 export function Icon({ name, size = 16 }) {
@@ -82,6 +87,9 @@ export const webUrl   = (v) => (/^https?:\/\//i.test(v) ? v : `https://${v}`)
 export const webLabel = (v) => String(v).replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '')
 export const instaUrl = (handle) => `https://instagram.com/${encodeURIComponent(String(handle).replace(/^@/, ''))}`
 export const telUrl   = (v) => `tel:${String(v).replace(/[^\d+]/g, '')}`
+export const tiktokUrl = (h) => `https://www.tiktok.com/@${String(h).replace(/^@/, '')}`
+/** Fiche publique de l'entreprise (registre national, gratuit) à partir du SIREN ou du SIRET. */
+export const sirenUrl = (v) => `https://annuaire-entreprises.data.gouv.fr/entreprise/${String(v).replace(/\D/g, '').slice(0, 9)}`
 
 export function ExtLink({ href, children }) {
   return <a href={href} target="_blank" rel="noopener noreferrer" className="link break-all">{children}</a>

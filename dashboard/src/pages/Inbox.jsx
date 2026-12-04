@@ -1,336 +1,269 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, notifyChanged } from '../api'
-import EmailComposer from '../components/EmailComposer'
 import { useProspect } from '../components/prospect-context'
-import { Alert, Page, PageHeader, Pagination, Seg, SENTIMENT, SentimentBadge, Spinner, fmtDate, fmtInt, timeAgo, useOnChanged } from '../components/ui'
+import {
+  Alert, Modal, Page, PageHeader, SENTIMENT, SentimentBadge, Spinner, StatusBadge, fmtDate, fmtInt, statusLabel,
+  timeAgo, useDebounced, useOnChanged,
+} from '../components/ui'
+import { conversationsApi as conv } from '../lib/conversations-api'
+import { statusesOf } from '../lib/domains'
+import { quickReplies } from '../lib/quick-replies'
 
-const PER_PAGE = 20
+const PER_PAGE = 50
 
-const VIEWS = [['inbound', 'Réponses reçues'], ['outbound', 'Envoyés'], ['all', 'Tous']]
-const TONES = [
-  ['', 'Toutes'], ['to_handle', 'À traiter', 'bg-blue'], ['positive', 'Positives', 'bg-green'], ['negative', 'Négatives', 'bg-red'],
-  ['neutral', 'Neutres'], ['auto', 'Automatiques'], ['bounce', 'Rejets', 'bg-amber'],
+const STATES = [
+  ['', 'Toutes'], ['to_handle', 'À traiter', 'bg-blue'], ['waiting', 'En attente'], ['scheduled', 'Relance prévue'],
+  ['snoozed', 'Reportées'], ['done', 'Terminées'],
 ]
-const CHANNELS = { email: 'Email', instagram_dm: 'DM Instagram' }
-
-// État d'un envoi
-// « À traiter » n'est pas un classement : c'est un filtre (positives et neutres sans suite).
-const toneQuery = (t) => (t === 'to_handle' ? { to_handle: true } : { sentiment: t })
+const CHANNELS = { email: 'Email', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp', form: 'Formulaire' }
+const KINDS = { brand: 'Marques', creator: 'Créateurs' }
+const SENTIMENTS = { positive: 'Positif', neutral: 'Neutre', negative: 'Négatif', auto: 'Automatique', bounce: 'Rejet', none: 'Sans réponse' }
 
 const SEND_STATE = {
-  queued:  { label: 'En file d’attente', cls: 'bg-blue/15 text-blue-t' },
-  sent:    { label: 'Envoyé',            cls: 'bg-white/8 text-tx2' },
-  failed:  { label: 'Échec',             cls: 'bg-red/15 text-red' },
-  bounced: { label: 'Rejeté',            cls: 'bg-amber/15 text-amber' },
+  queued:  { label: 'En file', cls: 'bg-blue/15 text-blue-t' },
+  sent:    { label: 'Envoyé', cls: 'bg-white/8 text-tx2' },
+  bounced: { label: 'Rejeté', cls: 'bg-amber/15 text-amber' },
+  failed:  { label: 'Erreur', cls: 'bg-red/15 text-red' },
+}
+const LOST_REASONS = ['Pas de budget', 'Travaille déjà avec une agence', 'Pas intéressé', 'Pas le bon moment', 'Hors cible']
+
+const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : '')
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDay(d) }
+const plusMonths = (n) => { const d = new Date(); d.setMonth(d.getMonth() + n); return isoDay(d) }
+const keyOf = (c) => `${c.kind}:${c.id}`
+
+function stateBadge(c) {
+  switch (c.state) {
+    case 'to_handle': return { label: 'À traiter', cls: 'bg-blue/20 text-blue-t' }
+    case 'waiting':   return { label: 'En attente', cls: 'bg-white/8 text-tx2' }
+    case 'scheduled': return { label: `Relance prévue le ${shortDate(c.next?.at)}`, cls: 'bg-amber/15 text-amber' }
+    case 'snoozed':   return { label: `Reportée jusqu’au ${shortDate(c.snoozed_until)}`, cls: 'bg-white/8 text-tx2' }
+    default: {
+      const why = c.unsubscribed ? 'désinscrit' : c.status === 'lost' ? 'perdu' : c.status === 'registered' ? 'inscrit' : 'signé'
+      return { label: `Terminée · ${why}`, cls: c.status === 'lost' || c.unsubscribed ? 'bg-red/10 text-red' : 'bg-green/15 text-green' }
+    }
+  }
 }
 
-// Classements qu'on peut choisir à la main (libellé court sur mobile)
-const CLASSES = [['positive', 'Positif'], ['negative', 'Négatif'], ['neutral', 'Neutre'], ['auto', 'Automatique', 'Auto']]
-
-const whoOf = (m) => ({
-  kind: m.brand_id ? 'brand' : m.creator_id ? 'creator' : null,
-  id: m.brand_id || m.creator_id,
-  name: m.brand_nom || (m.creator_handle ? `@${m.creator_handle}` : 'Prospect inconnu'),
-})
+const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 
 export default function Inbox() {
   const [params, setParams] = useSearchParams()
-  const view    = VIEWS.some(([v]) => v === params.get('view')) ? params.get('view') : 'inbound'
-  const channel = CHANNELS[params.get('channel')] ? params.get('channel') : ''
-  const tone    = view === 'inbound' && (SENTIMENT[params.get('tone')] || params.get('tone') === 'to_handle') ? params.get('tone') : ''
-  const page    = Math.max(1, parseInt(params.get('page'), 10) || 1)
+  const legacy = params.get('tone') === 'to_handle' ? 'to_handle' : ''      // ancien lien de la Vue d'ensemble
+  const f = {
+    state: STATES.some(([s]) => s && s === params.get('state')) ? params.get('state') : legacy,
+    channel: CHANNELS[params.get('channel')] ? params.get('channel') : '',
+    kind: KINDS[params.get('kind')] ? params.get('kind') : '',
+    sentiment: SENTIMENTS[params.get('sentiment')] ? params.get('sentiment') : '',
+  }
+  const selected = /^(brand|creator):[0-9a-f-]{36}$/i.test(params.get('c') || '') ? params.get('c') : ''
+  const [search, setSearch] = useState(params.get('q') || '')
+  const q = useDebounced(search.trim(), 300)
 
-  const [messages, setMessages] = useState(null)   // null = premier chargement
-  const [total, setTotal]       = useState(0)
-  const [counts, setCounts]     = useState({})
-  const [loading, setLoading]   = useState(true)
-  const [error, setError]       = useState('')
-  const [flash, setFlash]       = useState(null)   // { tone, text }
-  const [replyBusy, setReplyBusy] = useState(null)
-  const [composer, setComposer] = useState(null)
+  const [list, setList] = useState(null)
+  const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState(null)
+  const [limit, setLimit] = useState(PER_PAGE)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const lastRequest = useRef(0)
 
-  // Les filtres vivent dans l'URL ; changer un filtre revient à la première page.
-  function update(changes) {
-    const next = new URLSearchParams(params)
-    if (!('page' in changes)) next.delete('page')
-    for (const [k, v] of Object.entries(changes)) {
-      if (v && v !== 'inbound' && v !== 1) next.set(k, v); else next.delete(k)
-    }
-    if (changes.view && changes.view !== 'inbound') next.delete('tone')
-    setParams(next, { replace: true })
-  }
+  const update = useCallback((changes) => {
+    setParams(prev => {
+      const next = new URLSearchParams(prev)
+      next.delete('tone')
+      for (const [k, v] of Object.entries(changes)) { if (v) next.set(k, v); else next.delete(k) }
+      return next
+    }, { replace: true })
+  }, [setParams])
+
+  useEffect(() => { if ((params.get('q') || '') !== q) update({ q }) }, [q])   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setLimit(PER_PAGE) }, [f.state, f.channel, f.kind, f.sentiment, q])
 
   const load = useCallback(() => {
     const request = ++lastRequest.current
     setLoading(true)
-    api.messages({ direction: view === 'all' ? '' : view, type: channel, ...toneQuery(tone), limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
+    conv.list({ ...f, q, limit })
       .then(d => {
         if (request !== lastRequest.current) return
-        setMessages(d.data); setTotal(d.total); setError('')
+        setList(d.data); setTotal(d.total); setCounts(d.counts); setError('')
       })
       .catch(e => request === lastRequest.current && setError(e.message))
       .finally(() => request === lastRequest.current && setLoading(false))
-  }, [view, channel, tone, page])
-
-  // Nombre de réponses par ton (sert aussi de mini-statistiques de retours)
-  const loadCounts = useCallback(() => {
-    Promise.all(TONES.map(([t]) => api.messages({ direction: 'inbound', type: channel, ...toneQuery(t), limit: 1 }).then(d => [t, d.total])))
-      .then(rows => setCounts(Object.fromEntries(rows)))
-      .catch(() => {})
-  }, [channel])
+  }, [f.state, f.channel, f.kind, f.sentiment, q, limit])   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
-  useEffect(() => { loadCounts() }, [loadCounts])
   useOnChanged(load)
-  useOnChanged(loadCounts)
 
-  const pages = Math.ceil(total / PER_PAGE)
-  // Une page vidée par un reclassement : on revient à la dernière page qui existe.
+  const select = (c) => update({ c: c ? keyOf(c) : '' })
+  const move = useCallback((step) => {
+    if (!list?.length) return
+    const i = list.findIndex(c => keyOf(c) === selected)
+    const next = list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + step))]
+    if (next) {
+      update({ c: keyOf(next) })
+      document.getElementById(`conv-${next.id}`)?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [list, selected, update])
+
+  // Raccourcis clavier (ordinateur) : j / k pour naviguer ; r et e sont gérés par le fil ouvert.
   useEffect(() => {
-    if (!loading && messages && messages.length === 0 && page > 1) update({ page: Math.max(1, pages) })
-  }, [loading, messages, page, pages])   // eslint-disable-line react-hooks/exhaustive-deps
-
-  async function classify(m, sentiment) {
-    if (m.sentiment === sentiment) return
-    setFlash(null)
-    lastRequest.current++   // un chargement déjà parti ne doit pas effacer ce changement
-    setMessages(list => list.map(x => (x.id === m.id ? { ...x, sentiment } : x)))
-    try {
-      await api.setSentiment(m.id, sentiment)
-      setFlash({ tone: 'success', text: `${whoOf(m).name} : réponse classée « ${SENTIMENT[sentiment].label} ».` })
-      notifyChanged()
-    } catch (e) {
-      setFlash({ tone: 'error', text: `Le classement n’a pas pu être modifié : ${e.message}` })
-      load()
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(document.activeElement) || document.querySelector('[aria-modal="true"]')) return
+      if (e.key === 'j') { e.preventDefault(); move(1) }
+      if (e.key === 'k') { e.preventDefault(); move(-1) }
     }
-  }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [move])
 
-  // La liste ne contient pas l'adresse du prospect : on la lit dans sa fiche avant d'ouvrir la fenêtre.
-  async function setHandled(m, handled) {
-    try {
-      await api.setHandled(m.id, handled)
-      setFlash({ tone: 'success', text: handled ? `${whoOf(m).name} : réponse marquée comme traitée.` : `${whoOf(m).name} : réponse remise à traiter.` })
-      notifyChanged()
-    } catch (e) {
-      setFlash({ tone: 'error', text: `Impossible de mettre à jour : ${e.message}` })
-    }
-  }
-
-  async function reply(m) {
-    const { kind, id, name } = whoOf(m)
-    setReplyBusy(m.id); setFlash(null)
-    try {
-      const { prospect: p } = await api.prospect(kind, id)
-      const to = kind === 'brand' ? (p.email_decideur || p.email_contact) : p.email
-      if (!to) {
-        setFlash({ tone: 'error', text: `${name} n’a pas d’adresse email. Ajoute-la dans sa fiche pour pouvoir répondre.` })
-        return
-      }
-      const subject = (m.subject || '').trim()
-      setComposer({ kind, id, to, name, subject: /^re\s*:/i.test(subject) ? subject : `Re: ${subject}`.trim() })
-    } catch (e) {
-      setFlash({ tone: 'error', text: e.message })
-    } finally {
-      setReplyBusy(null)
-    }
-  }
-
-  const filtered = Boolean(tone || channel)
-  const noun = view === 'inbound' ? ['réponse', 'réponses'] : view === 'outbound' ? ['envoi', 'envois'] : ['message', 'messages']
+  const filtered = Boolean(f.state || f.channel || f.kind || f.sentiment || q)
+  const [kind, id] = selected ? selected.split(':') : []
 
   return (
-    <Page width="max-w-4xl">
+    <Page width="max-w-[1400px]">
       <PageHeader
         eyebrow="Échanges"
         title="Messages"
-        right={messages && !error && (
-          <span className="font-mono text-sm text-tx3 tabular-nums">{fmtInt(total)} {noun[total > 1 ? 1 : 0]}</span>
+        right={counts && (
+          <span className="font-mono text-sm text-tx3 tabular-nums">
+            {fmtInt(counts.state.to_handle)} à traiter · {fmtInt(counts.state.all)} conversation{counts.state.all > 1 ? 's' : ''}
+          </span>
         )}
       />
 
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Seg value={view} onChange={v => update({ view: v })} options={VIEWS} label="Messages à afficher" />
-          <select className="select w-full sm:w-48" value={channel} onChange={e => update({ channel: e.target.value })} aria-label="Canal">
-            <option value="">Tous les canaux</option>
-            {Object.entries(CHANNELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        </div>
+      <div className="lg:grid lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] lg:gap-5 lg:h-[calc(100vh-12.5rem)] lg:min-h-[600px]">
+        {/* ── Liste ── */}
+        <section aria-label="Conversations" className="space-y-3 min-w-0 lg:flex lg:flex-col lg:min-h-0 lg:space-y-0 lg:gap-3">
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="État des conversations">
+            {STATES.map(([s, label, dot]) => (
+              <button
+                key={s} type="button" aria-pressed={f.state === s} onClick={() => update({ state: s })}
+                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-full border text-[13px] font-bold transition-colors
+                  ${f.state === s ? 'bg-white border-white text-bg' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
+              >
+                {dot && <span className={`w-2 h-2 rounded-full ${dot}`} />}
+                {label}
+                {counts && <span className="font-mono text-xs font-medium tabular-nums opacity-70">{fmtInt(counts.state[s || 'all'] || 0)}</span>}
+              </button>
+            ))}
+          </div>
 
-        {view === 'inbound' && (
-          <>
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Ton de la réponse">
-              {TONES.map(([t, label, dot]) => (
-                <button
-                  key={t} type="button" aria-pressed={tone === t} onClick={() => update({ tone: t })}
-                  className={`inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-full border text-[13px] font-bold transition-colors
-                    ${tone === t ? 'bg-white border-white text-bg' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
-                >
-                  {dot && <span className={`w-2 h-2 rounded-full ${dot}`} />}
-                  {label}
-                  {counts[t] != null && <span className="font-mono text-xs font-medium tabular-nums opacity-70">{fmtInt(counts[t])}</span>}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-tx3 leading-relaxed">
-              Changer le classement met aussi le prospect à jour : positif ou neutre → « Répondu », négatif → « Perdu »,
-              automatique → rien. Un prospect déjà en RDV ou client ne bouge pas.
-            </p>
-          </>
-        )}
-      </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
+            <input
+              type="search" className="input col-span-2 sm:col-span-1 lg:col-span-2" placeholder="Rechercher un nom, un email, un message…"
+              value={search} onChange={e => setSearch(e.target.value)} aria-label="Rechercher une conversation"
+            />
+            <FacetSelect label="Canal" all="Tous les canaux" value={f.channel} options={CHANNELS} counts={counts?.channel} onChange={v => update({ channel: v })} />
+            <FacetSelect label="Type" all="Marques et créateurs" value={f.kind} options={KINDS} counts={counts?.kind} onChange={v => update({ kind: v })} />
+            <FacetSelect label="Ton" all="Tous les tons" value={f.sentiment} options={SENTIMENTS} counts={counts?.sentiment} onChange={v => update({ sentiment: v })}
+              className="col-span-2 sm:col-span-1 lg:col-span-2" />
+          </div>
 
-      {flash && <Alert tone={flash.tone}>{flash.text}</Alert>}
-
-      {error ? (
-        <Alert tone="error">
-          Impossible de charger les messages : {error}{' '}
-          <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
-        </Alert>
-      ) : !messages ? (
-        <div className="card py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des messages…</div>
-      ) : messages.length === 0 ? (
-        <Empty view={view} filtered={filtered} onReset={() => update({ tone: '', channel: '' })} />
-      ) : (
-        <ul className={`space-y-3 transition-opacity ${loading ? 'opacity-60' : ''}`}>
-          {messages.map(m => (
-            <MessageCard key={m.id} m={m} onClassify={classify} onReply={reply} onHandled={setHandled} replyBusy={replyBusy === m.id} />
-          ))}
-        </ul>
-      )}
-
-      {messages && !error && (
-        <Pagination page={page} pages={pages} onChange={p => { update({ page: p }); window.scrollTo(0, 0) }} />
-      )}
-
-      {composer && (
-        <EmailComposer
-          kind={composer.kind} id={composer.id} to={composer.to} name={composer.name} defaultSubject={composer.subject}
-          onClose={() => setComposer(null)}
-          onSent={() => setFlash({ tone: 'success', text: `Réponse à ${composer.name} mise en file d’attente : elle part dans la minute.` })}
-        />
-      )}
-    </Page>
-  )
-}
-
-function MessageCard({ m, onClassify, onReply, onHandled, replyBusy }) {
-  const { open } = useProspect()
-  const [expanded, setExpanded] = useState(false)
-  const { kind, id, name } = whoOf(m)
-  const inbound  = m.direction === 'inbound'
-  const positive = inbound && m.sentiment === 'positive'
-  const body     = m.body || ''
-  // « Lire tout » apparaît si l'extrait est coupé à l'écran (selon la largeur) ou s'il cache des retours à la ligne.
-  const bodyRef = useRef(null)
-  const [clipped, setClipped] = useState(false)
-  useLayoutEffect(() => {
-    const el = bodyRef.current
-    if (el && !expanded) setClipped(el.scrollHeight > el.clientHeight + 1)
-  }, [body, expanded])
-  const long = clipped || body.trim().includes('\n')
-  const state    = SEND_STATE[m.status]
-  const origin   = m.sequence_nom
-    ? `Séquence « ${m.sequence_nom} »${m.step ? ` · étape ${m.step}` : ''}`
-    : inbound ? '' : 'Écrit à la main, hors séquence'
-
-  return (
-    <li className={`card overflow-hidden ${positive ? '!border-green/40 bg-gradient-to-r from-green/[0.09] to-transparent' : ''}`}>
-      <div className={`p-4 sm:p-5 ${positive ? 'border-l-[3px] border-l-green' : ''}`}>
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-          {kind ? (
-            <button type="button" onClick={() => open(kind, id)} className="text-left text-base font-extrabold text-white tracking-tight hover:text-blue-t hover:underline underline-offset-2 break-words">
-              {name}
-            </button>
-          ) : <span className="text-base font-bold text-tx2">{name}</span>}
-          {kind && <span className="chip !py-0.5">{kind === 'brand' ? 'Marque' : 'Créateur'}</span>}
-          {inbound ? <SentimentBadge sentiment={m.sentiment} /> : state && <span className={`badge ${state.cls}`}>{state.label}</span>}
-          {inbound && m.to_handle && <span className="badge bg-blue/15 text-blue-t">À traiter</span>}
-        </div>
-
-        <p className="mt-1.5 flex items-center justify-between gap-3 font-mono text-xs text-tx3">
-          <span className={`flex items-center gap-1.5 ${inbound ? 'text-green' : ''}`}>
-            <DirectionIcon inbound={inbound} />
-            {inbound ? 'Réponse reçue' : 'Envoyé'} · {CHANNELS[m.type] || m.type}
-          </span>
-          <time className="tabular-nums whitespace-nowrap" dateTime={m.at} title={fmtDate(m.at, true)}>{timeAgo(m.at)}</time>
-        </p>
-
-        {m.subject && <p className="mt-3 text-sm font-bold text-white break-words">{m.subject}</p>}
-        <p ref={bodyRef} className={`text-sm text-tx2 break-words ${m.subject ? 'mt-1' : 'mt-3'} ${expanded ? 'whitespace-pre-wrap' : 'line-clamp-2'}`}>{body}</p>
-        {long && (
-          <button type="button" onClick={() => setExpanded(v => !v)} aria-expanded={expanded} className="link text-sm font-semibold py-1.5 -mb-1.5">
-            {expanded ? 'Réduire' : 'Lire tout le message'}
-          </button>
-        )}
-
-        {!inbound && m.error && (m.status === 'failed' || m.status === 'bounced') && (
-          <p className="mt-3 text-sm text-red">
-            {m.status === 'bounced' ? 'Adresse refusée' : 'L’envoi a échoué'} : {m.error}
-          </p>
-        )}
-        {origin && <p className="mt-3 text-xs text-tx3">{origin}</p>}
-
-        {inbound && (
-          <div className="mt-4 pt-4 border-t border-white/8 flex flex-col sm:flex-row sm:items-center gap-3">
-            <div className="flex-1 min-w-0">
-              <p className="label !text-[10px] mb-1.5">Classement</p>
-              <div className="grid grid-cols-4 sm:flex sm:flex-wrap gap-1.5" role="group" aria-label={`Classer la réponse de ${name}`}>
-                {CLASSES.map(([s, label, short]) => {
-                  const on = m.sentiment === s
-                  return (
-                    <button
-                      key={s} type="button" aria-pressed={on} onClick={() => onClassify(m, s)}
-                      title={s === 'auto' ? 'Réponse automatique : absence, accusé de réception…' : undefined}
-                      className={`min-h-[40px] sm:min-h-[32px] px-1 sm:px-3 rounded-[10px] border text-xs font-bold transition-colors
-                        ${on ? `${SENTIMENT[s].cls} border-current` : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
-                    >
-                      {short ? <><span className="sm:hidden">{short}</span><span className="hidden sm:inline">{label}</span></> : label}
+          {error ? (
+            <Alert tone="error">
+              Impossible de charger les conversations : {error}{' '}
+              <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
+            </Alert>
+          ) : !list ? (
+            <div className="card py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des conversations…</div>
+          ) : list.length === 0 ? (
+            <Empty filtered={filtered} onReset={() => { setSearch(''); update({ state: '', channel: '', kind: '', sentiment: '', q: '' }) }} />
+          ) : (
+            <>
+              <ul className={`card divide-y divide-white/8 overflow-hidden lg:flex-1 lg:min-h-0 lg:overflow-y-auto transition-opacity ${loading ? 'opacity-60' : ''}`}>
+                {list.map(c => <Row key={keyOf(c)} c={c} active={keyOf(c) === selected} onOpen={() => select(c)} />)}
+                {total > list.length && (
+                  <li className="p-3">
+                    <button type="button" className="btn-ghost w-full" onClick={() => setLimit(l => l + PER_PAGE)} disabled={loading}>
+                      {loading ? <Spinner /> : null} Charger plus ({fmtInt(total - list.length)} restantes)
                     </button>
-                  )
-                })}
-              </div>
-            </div>
-            <div className="flex gap-2 sm:self-end">
-              {(m.to_handle || m.handled_at) && (
-                <button type="button" className="btn-ghost flex-1 sm:flex-none" onClick={() => onHandled(m, !m.handled_at)}
-                  title={m.handled_at ? 'Remettre cette réponse dans « À traiter »' : 'Retire la réponse de « À traiter » sans répondre'}>
-                  {m.handled_at ? 'Remettre à traiter' : 'Traité'}
-                </button>
-              )}
-              {m.type === 'email' && kind && (
-                <button type="button" className={`${positive ? 'btn-blue' : 'btn-ghost'} flex-1 sm:flex-none`} onClick={() => onReply(m)} disabled={replyBusy}>
-                  {replyBusy ? <Spinner /> : <ReplyIcon />} Répondre
-                </button>
-              )}
+                  </li>
+                )}
+              </ul>
+              <p className="hidden lg:block text-xs text-tx3 shrink-0">
+                Raccourcis : <Kbd>j</Kbd> <Kbd>k</Kbd> naviguer · <Kbd>r</Kbd> répondre · <Kbd>e</Kbd> traité
+              </p>
+            </>
+          )}
+        </section>
+
+        {/* ── Fil ── */}
+        {selected ? (
+          <Thread key={selected} kind={kind} id={id} onClose={() => select(null)} onChanged={load} onNext={() => move(1)} />
+        ) : (
+          <div className="hidden lg:flex card h-full items-center justify-center text-center px-8">
+            <div className="space-y-2 max-w-sm">
+              <p className="text-base font-bold text-white">Choisis une conversation</p>
+              <p className="text-sm text-tx2">Tous les échanges avec un prospect sont réunis ici : emails, DM, WhatsApp, notes, formulaires et contrats.</p>
             </div>
           </div>
         )}
       </div>
+    </Page>
+  )
+}
+
+const Kbd = ({ children }) => <kbd className="font-mono text-[11px] px-1.5 py-0.5 rounded border border-white/15 bg-white/5 text-tx2">{children}</kbd>
+
+function FacetSelect({ label, all, value, options, counts, onChange, className = '' }) {
+  return (
+    <select className={`select w-full min-w-0 ${className}`} value={value} onChange={e => onChange(e.target.value)} aria-label={label}>
+      <option value="">{all}</option>
+      {Object.entries(options).map(([v, l]) => (
+        <option key={v} value={v}>{l}{counts ? ` (${counts[v] || 0})` : ''}</option>
+      ))}
+    </select>
+  )
+}
+
+function Row({ c, active, onOpen }) {
+  const badge = stateBadge(c)
+  const inbound = c.last?.direction === 'inbound'
+  return (
+    <li id={`conv-${c.id}`}>
+      <button
+        type="button" onClick={onOpen} aria-current={active ? 'true' : undefined}
+        className={`w-full text-left px-4 py-3.5 flex flex-col gap-1.5 transition-colors min-w-0
+          ${active ? 'bg-blue/12 shadow-[inset_3px_0_0_#2E44FF]' : 'hover:bg-white/[0.03]'}`}
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          {c.state === 'to_handle' && <span className="w-2 h-2 rounded-full bg-blue shrink-0" aria-hidden="true" />}
+          <span className={`truncate text-[15px] ${c.state === 'to_handle' ? 'font-extrabold text-white' : 'font-bold text-tx'}`}>{c.name}</span>
+          <span className="text-[11px] text-tx3 shrink-0">{c.kind === 'brand' ? 'Marque' : 'Créateur'}</span>
+          <time className="ml-auto font-mono text-[11px] text-tx3 tabular-nums shrink-0" dateTime={c.last?.at} title={fmtDate(c.last?.at, true)}>
+            {timeAgo(c.last?.at)}
+          </time>
+        </span>
+        <span className="text-[13px] text-tx2 line-clamp-2 break-words">
+          {!inbound && <span className="text-tx3">Vous : </span>}{c.last?.preview || c.last?.subject || '—'}
+        </span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className={`badge ${badge.cls}`}>{badge.label}</span>
+          {c.channels.map(ch => <span key={ch} className="badge bg-white/5 text-tx3">{CHANNELS[ch] || ch}</span>)}
+          <SentimentBadge sentiment={c.sentiment} />
+        </span>
+      </button>
     </li>
   )
 }
 
-function Empty({ view, filtered, onReset }) {
+function Empty({ filtered, onReset }) {
   if (filtered) {
     return (
       <div className="card py-12 px-5 text-center space-y-4">
-        <p className="text-sm text-tx2">Aucun message ne correspond à ces filtres.</p>
+        <p className="text-sm text-tx2">Aucune conversation ne correspond à ces filtres.</p>
         <button type="button" className="btn-ghost" onClick={onReset}>Effacer les filtres</button>
       </div>
     )
   }
   return (
     <div className="card py-12 px-5 text-center space-y-4">
-      <p className="text-base font-bold text-white">
-        {view === 'inbound' ? 'Aucune réponse pour l’instant' : view === 'outbound' ? 'Aucun envoi pour l’instant' : 'Aucun message pour l’instant'}
-      </p>
+      <p className="text-base font-bold text-white">Aucune conversation pour l’instant</p>
       <p className="text-sm text-tx2 max-w-md mx-auto">
-        {view === 'inbound'
-          ? 'Dès qu’un prospect répond à un de tes emails, sa réponse arrive ici, déjà classée : positive, négative, neutre ou automatique.'
-          : 'Les emails partent quand tu inscris des prospects à une séquence, ou quand tu écris depuis une fiche prospect.'}
+        Dès que tu écris à un prospect ou qu’il te contacte, l’échange apparaît ici, avec ses réponses, ses relances et tes notes.
       </p>
       <div className="flex flex-col sm:flex-row justify-center gap-2">
         <Link to="/prospects" className="btn-blue">Choisir des prospects</Link>
@@ -340,14 +273,523 @@ function Empty({ view, filtered, onReset }) {
   )
 }
 
-const DirectionIcon = ({ inbound }) => (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {inbound ? <path d="M17 7 7 17M7 8v9h9" /> : <path d="M7 17 17 7M8 7h9v9" />}
-  </svg>
-)
+/* ───────── Fil d'une conversation ───────── */
 
-const ReplyIcon = () => (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 6 6v4" />
-  </svg>
+function Thread({ kind, id, onClose, onChanged, onNext }) {
+  const { open } = useProspect()
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const [flash, setFlash] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [lostOpen, setLostOpen] = useState(false)
+  const scroller = useRef(null)
+  const composerRef = useRef(null)
+
+  const load = useCallback(() => {
+    conv.get(kind, id).then(d => { setData(d); setError('') }).catch(e => setError(e.message))
+  }, [kind, id])
+  useEffect(() => { load() }, [load])
+  useOnChanged(load)
+
+  // Mobile : le fil s'ouvre en plein écran, la page derrière ne défile plus.
+  useEffect(() => {
+    if (window.matchMedia('(min-width: 1024px)').matches) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { document.body.style.overflow = prev }
+  }, [])
+
+  useEffect(() => {
+    const el = scroller.current
+    if (el && data) el.scrollTop = el.scrollHeight
+  }, [data?.items?.length])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function act(name, fn, ok) {
+    setBusy(name); setFlash(null)
+    try {
+      await fn()
+      if (ok) setFlash({ tone: 'success', text: ok })
+      notifyChanged(); onChanged(); load()
+      return true
+    } catch (e) {
+      setFlash({ tone: 'error', text: e.message })
+      return false
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const c = data?.conversation
+  const handled = () => act('handled', () => conv.handled(kind, id, true), 'Conversation marquée comme traitée.')
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(document.activeElement) || document.querySelector('[aria-modal="true"]')) return
+      if (e.key === 'r' && data?.reply?.channel) { e.preventDefault(); composerRef.current?.focus() }
+      if (e.key === 'e' && c?.state === 'to_handle') { e.preventDefault(); handled().then(ok => ok && onNext()) }
+      if (e.key === 'Escape' && !window.matchMedia('(min-width: 1024px)').matches) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  return (
+    <section
+      aria-label={c ? `Conversation avec ${c.name}` : 'Conversation'}
+      className="fixed inset-0 z-40 bg-bg flex flex-col lg:z-auto lg:inset-auto lg:bg-s1 lg:border lg:border-white/10 lg:rounded-r2 lg:static lg:h-full lg:min-h-0 lg:overflow-hidden"
+    >
+      {/* En-tête */}
+      <header className="shrink-0 border-b border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
+        <div className="flex items-start gap-2 min-w-0">
+          <button type="button" onClick={onClose} className="lg:hidden p-2 -ml-1 text-tx2 hover:text-white shrink-0" aria-label="Retour aux conversations">
+            <BackIcon />
+          </button>
+          <div className="min-w-0 flex-1">
+            {c ? (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                  <button type="button" onClick={() => open(kind, id)} className="text-left text-lg font-extrabold text-white tracking-tight hover:text-blue-t hover:underline underline-offset-2 break-words min-w-0"
+                    title="Ouvrir la fiche">
+                    {c.name}
+                  </button>
+                  <span className="chip !py-0.5">{kind === 'brand' ? 'Marque' : 'Créateur'}</span>
+                  <StatusBadge status={c.status} />
+                  <span className={`badge ${stateBadge(c).cls}`}>{stateBadge(c).label}</span>
+                </div>
+                <SequenceLine data={data} />
+              </>
+            ) : <p className="text-lg font-bold text-tx2 py-1">{error ? 'Conversation' : 'Chargement…'}</p>}
+          </div>
+        </div>
+        {c && <Actions kind={kind} id={id} data={data} busy={busy} act={act} onHandled={handled} onLost={() => setLostOpen(true)} />}
+      </header>
+
+      {/* Échanges */}
+      <div ref={scroller} className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-3">
+        {error ? (
+          <Alert tone="error">Impossible de charger la conversation : {error}</Alert>
+        ) : !data ? (
+          <div className="py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement du fil…</div>
+        ) : data.items.length === 0 ? (
+          <p className="py-14 text-center text-sm text-tx3">Aucun échange avec ce prospect pour l’instant.</p>
+        ) : (
+          <Items items={data.items} name={c.name} onClassified={() => { notifyChanged(); onChanged(); load() }} />
+        )}
+      </div>
+
+      {flash && <div className="shrink-0 px-3 sm:px-5 pt-3"><Alert tone={flash.tone}>{flash.text}</Alert></div>}
+      {data && <Composer ref={composerRef} kind={kind} id={id} data={data} onSent={(text) => { setFlash({ tone: 'success', text }); notifyChanged(); onChanged(); load() }} />}
+
+      {lostOpen && c && (
+        <LostModal name={c.name} onClose={() => setLostOpen(false)}
+          onConfirm={(motif) => act('lost', () => conv.lost(kind, id, motif), `${c.name} : marqué perdu, relances arrêtées.`).then(ok => ok && setLostOpen(false))} />
+      )}
+    </section>
+  )
+}
+
+function SequenceLine({ data }) {
+  const active = data.sequences.find(s => s.status === 'active' && s.active)
+  const next = data.conversation.next
+  const parts = []
+  if (active) {
+    const label = active.current_step + 1 <= 1 ? 'Premier message' : `Relance ${active.current_step}`
+    parts.push(<span key="s">Séquence « {active.nom} »{active.next_send_at ? ` · ${label} prévue le ${fmtDate(active.next_send_at, true)}` : ''}</span>)
+  } else {
+    parts.push(<span key="s">Aucune séquence en cours</span>)
+  }
+  if (next?.kind === 'task') parts.push(<span key="t">Tâche le {shortDate(next.at)} : {next.title}</span>)
+  return <p className="mt-1 text-xs text-tx3 flex flex-col sm:flex-row sm:flex-wrap sm:gap-x-3 gap-y-0.5 break-words">{parts}</p>
+}
+
+function Actions({ kind, id, data, busy, act, onHandled, onLost }) {
+  const c = data.conversation
+  const [menu, setMenu] = useState(false)
+  const [custom, setCustom] = useState('')
+  const menuRef = useRef(null)
+  const hasActive = data.sequences.some(s => s.status === 'active')
+  const options = statusesOf(kind).includes(c.status) ? statusesOf(kind) : [c.status, ...statusesOf(kind)]
+
+  useEffect(() => {
+    if (!menu) return
+    const close = (e) => { if (!menuRef.current?.contains(e.target)) setMenu(false) }
+    const esc = (e) => e.key === 'Escape' && setMenu(false)
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
+  }, [menu])
+
+  const snooze = (until, label) => {
+    setMenu(false)
+    act('snooze', () => conv.snooze(kind, id, until), until ? `Conversation reportée ${label}.` : 'Conversation sortie du report.')
+  }
+
+  return (
+    <div className="flex items-center gap-2 overflow-x-auto -mx-3 px-3 pb-0.5 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible [&>*]:shrink-0">
+      {c.state === 'to_handle' ? (
+        <button type="button" className="btn-blue btn-sm" onClick={onHandled} disabled={!!busy} aria-keyshortcuts="e"
+          title="Retire la conversation de « À traiter » sans répondre (raccourci : e)">
+          {busy === 'handled' ? <Spinner /> : <CheckIcon />} Traité
+        </button>
+      ) : c.count > 0 && c.state !== 'done' && (
+        <button type="button" className="btn-ghost btn-sm" disabled={!!busy}
+          onClick={() => act('handled', () => conv.handled(kind, id, false), 'Conversation remise à traiter.')}>
+          Remettre à traiter
+        </button>
+      )}
+
+      <div className="relative" ref={menuRef}>
+        <button type="button" className="btn-ghost btn-sm" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(v => !v)} disabled={!!busy}>
+          {busy === 'snooze' ? <Spinner /> : <ClockIcon />} Reporter
+        </button>
+        {menu && (
+          <div role="menu" className="fixed inset-x-3 top-40 z-50 sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-1.5 sm:z-20 sm:w-60 card !bg-s2 p-1.5 shadow-2xl">
+            {[['3 jours', plusDays(3)], ['1 semaine', plusDays(7)], ['1 mois', plusMonths(1)]].map(([label, d]) => (
+              <button key={label} type="button" role="menuitem" onClick={() => snooze(d, `de ${label}`)}
+                className="w-full flex justify-between gap-3 px-3 py-2.5 rounded-[10px] text-sm text-tx hover:bg-white/5">
+                <span>{label}</span><span className="text-tx3 text-xs font-mono">{shortDate(d)}</span>
+              </button>
+            ))}
+            <form className="flex gap-1.5 p-1.5 border-t border-white/8 mt-1" onSubmit={e => { e.preventDefault(); custom && snooze(custom, `jusqu’au ${shortDate(custom)}`) }}>
+              <input type="date" className="input !py-1.5 !text-sm min-w-0 flex-1" min={plusDays(1)} value={custom}
+                onChange={e => setCustom(e.target.value)} aria-label="Reporter jusqu’à une date" />
+              <button type="submit" className="btn-blue btn-sm" disabled={!custom}>OK</button>
+            </form>
+            {c.snoozed_until && (
+              <button type="button" role="menuitem" onClick={() => snooze(null)} className="w-full text-left px-3 py-2.5 rounded-[10px] text-sm text-tx2 hover:bg-white/5">
+                Annuler le report
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {hasActive && (
+        <button type="button" className="btn-ghost btn-sm" disabled={!!busy}
+          onClick={() => act('stop', () => conv.stopSequence(kind, id), 'Séquence arrêtée : plus aucune relance automatique.')}>
+          {busy === 'stop' ? <Spinner /> : null} Arrêter la séquence
+        </button>
+      )}
+
+      <select className="select !py-1.5 !text-sm w-auto max-w-[11rem]" value={c.status} aria-label="Changer le statut"
+        disabled={!!busy}
+        onChange={e => {
+          const s = e.target.value
+          if (s === 'lost') return onLost()
+          act('status', () => api.updateProspect(kind, id, { status: s }), `Statut : ${statusLabel(s)}.`)
+        }}>
+        {options.map(s => <option key={s} value={s}>{statusLabel(s)}</option>)}
+      </select>
+
+      {c.status !== 'lost' && (
+        <button type="button" className="btn-ghost btn-sm !text-red" onClick={onLost} disabled={!!busy}>Marquer perdu</button>
+      )}
+    </div>
+  )
+}
+
+function LostModal({ name, onClose, onConfirm }) {
+  const [motif, setMotif] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e) => {
+    e?.preventDefault()
+    if (!motif.trim()) return
+    setBusy(true)
+    await onConfirm(motif.trim())
+    setBusy(false)
+  }
+  return (
+    <Modal title={`Marquer ${name} comme perdu`} onClose={onClose} footer={<>
+      <button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
+      <button type="button" className="btn-danger" onClick={submit} disabled={!motif.trim() || busy}>{busy ? <Spinner /> : null} Marquer perdu</button>
+    </>}>
+      <form onSubmit={submit} className="space-y-3">
+        <label className="label block" htmlFor="lost-motif">Motif</label>
+        <input id="lost-motif" className="input w-full" value={motif} onChange={e => setMotif(e.target.value)} maxLength={300} autoFocus
+          placeholder="Ex. : budget déjà engagé cette année" />
+        <div className="flex flex-wrap gap-1.5">
+          {LOST_REASONS.map(r => (
+            <button key={r} type="button" className={`chip ${motif === r ? '!border-white/40 !text-white' : ''}`} onClick={() => setMotif(r)}>{r}</button>
+          ))}
+        </div>
+        <p className="text-xs text-tx3">Les relances automatiques sont arrêtées et la conversation passe dans « Terminées ».</p>
+      </form>
+    </Modal>
+  )
+}
+
+/* ───────── Éléments du fil ───────── */
+
+function dayLabel(iso) {
+  const d = new Date(iso), today = new Date()
+  const diff = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 86_400_000)
+  if (diff === 0) return 'Aujourd’hui'
+  if (diff === 1) return 'Hier'
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) })
+}
+
+function Items({ items, name, onClassified }) {
+  let day = '', subject = ''
+  return items.map(it => {
+    const label = dayLabel(it.at)
+    const sep = label !== day
+    day = label
+    let showSubject = false
+    if (it.type === 'message' && it.subject) {
+      const bare = it.subject.replace(/^((re|tr|fwd?)\s*:\s*)+/i, '').replace(/^réponse automatique\s*:\s*/i, '').trim()
+      showSubject = bare !== subject
+      subject = bare
+    }
+    return (
+      <div key={`${it.type}-${it.id}`} className="space-y-3">
+        {sep && <p className="text-center text-[11px] font-bold uppercase tracking-wider text-tx3 pt-2 first-letter:uppercase">{label}</p>}
+        {it.type === 'message' ? <Bubble m={it} name={name} showSubject={showSubject} onClassified={onClassified} />
+          : it.type === 'form' ? <FormCard f={it} />
+          : ['note', 'call', 'whatsapp'].includes(it.type) ? <NoteCard n={it} />
+          : <EventLine e={it} />}
+      </div>
+    )
+  })
+}
+
+function Bubble({ m, name, showSubject, onClassified }) {
+  const out = m.direction === 'outbound'
+  const [quote, setQuote] = useState(false)
+  const [footer, setFooter] = useState(false)
+  const st = out ? SEND_STATE[m.status] : null
+  const time = new Date(m.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <div className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
+      <article className={`max-w-[92%] sm:max-w-[80%] min-w-0 rounded-2xl px-4 py-3 border ${out
+        ? 'bg-blue/12 border-blue/30 rounded-br-md' : 'bg-s2 border-white/10 rounded-bl-md'}
+        ${!out && m.sentiment === 'positive' ? '!border-green/40' : ''}`}>
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-tx3 mb-1.5">
+          <span className="font-bold text-tx2">{out ? 'Vous' : name}</span>
+          <span>{CHANNELS[m.channel] || m.channel}</span>
+          {m.step_label && <span className="badge bg-white/5 text-tx2 !text-[10px]">{m.step_label}</span>}
+          <time className="font-mono tabular-nums" dateTime={m.at} title={fmtDate(m.at, true)}>{time}</time>
+          {st && <span className={`badge !text-[10px] ${st.cls}`}>{st.label}</span>}
+          {!out && <SentimentBadge sentiment={m.sentiment} />}
+        </p>
+        {showSubject && <p className="text-sm font-bold text-white break-words mb-1">{m.subject}</p>}
+        <p className="text-sm text-tx whitespace-pre-wrap break-words">{m.body || (m.quoted ? '' : '—')}</p>
+        {m.quoted && (
+          <>
+            <button type="button" className="link text-xs font-semibold mt-2" aria-expanded={quote} onClick={() => setQuote(v => !v)}>
+              {quote ? 'Masquer le message cité' : 'Afficher le message cité'}
+            </button>
+            {quote && <p className="mt-2 pl-3 border-l-2 border-white/15 text-xs text-tx3 whitespace-pre-wrap break-words">{m.quoted}</p>}
+          </>
+        )}
+        {m.footer && (
+          <>
+            <button type="button" className="block link text-xs font-semibold mt-2" aria-expanded={footer} onClick={() => setFooter(v => !v)}>
+              {footer ? 'Masquer la mention de bas de message' : 'Afficher la mention de bas de message'}
+            </button>
+            {footer && <p className="mt-2 text-xs text-tx3 whitespace-pre-wrap break-words">{m.footer}</p>}
+          </>
+        )}
+        {out && m.error && (m.status === 'failed' || m.status === 'bounced') && (
+          <p className="mt-2 text-xs text-red">{m.status === 'bounced' ? 'Adresse refusée' : 'L’envoi a échoué'} : {m.error}</p>
+        )}
+        {!out && m.channel === 'email' && <Classify m={m} onClassified={onClassified} />}
+      </article>
+    </div>
+  )
+}
+
+// Reclasser une réponse reçue : met aussi le statut du prospect à jour (comme avant dans Messages).
+function Classify({ m, onClassified }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <label className="mt-2 flex items-center gap-2 text-[11px] text-tx3">
+      Classement
+      <select className="bg-transparent border border-white/10 rounded-md px-1.5 py-0.5 text-[11px] text-tx2" value={m.sentiment || ''} disabled={busy}
+        onChange={async e => {
+          setBusy(true)
+          try { await api.setSentiment(m.id, e.target.value); onClassified() } finally { setBusy(false) }
+        }}>
+        {!m.sentiment && <option value="">—</option>}
+        {['positive', 'neutral', 'negative', 'auto'].map(s => <option key={s} value={s}>{SENTIMENT[s].label}</option>)}
+      </select>
+    </label>
+  )
+}
+
+const NOTE_LABEL = { note: 'Note', call: 'Appel', whatsapp: 'WhatsApp' }
+
+function NoteCard({ n }) {
+  return (
+    <div className="mx-auto max-w-[92%] sm:max-w-[80%] rounded-2xl border border-amber/25 bg-amber/[0.06] px-4 py-3">
+      <p className="text-[11px] text-amber font-bold mb-1">
+        {NOTE_LABEL[n.type]} · <time className="font-mono font-normal text-tx3" dateTime={n.at}>{fmtDate(n.at, true)}</time>
+      </p>
+      <p className="text-sm text-tx whitespace-pre-wrap break-words">{n.body}</p>
+    </div>
+  )
+}
+
+function FormCard({ f }) {
+  return (
+    <div className="flex justify-start">
+      <article className="max-w-[92%] sm:max-w-[80%] min-w-0 rounded-2xl border border-white/10 bg-s2 px-4 py-3">
+        <p className="flex flex-wrap items-center gap-2 text-[11px] text-tx3 mb-2">
+          <span className="font-bold text-tx2">Formulaire rempli</span>
+          <span>{f.title}</span>
+          {f.hot && <span className="badge bg-green/15 text-green !text-[10px]">Lead chaud</span>}
+          {f.score != null && <span className="font-mono">score {f.score}</span>}
+        </p>
+        {f.answers?.length ? (
+          <dl className="space-y-1.5">
+            {f.answers.map((a, i) => (
+              <div key={i} className="text-sm min-w-0">
+                <dt className="text-[11px] text-tx3">{a.label}</dt>
+                <dd className="text-tx break-words">{a.text}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : <p className="text-sm text-tx2">Réponses disponibles dans la fiche.</p>}
+      </article>
+    </div>
+  )
+}
+
+function EventLine({ e }) {
+  return (
+    <p className="text-center text-xs text-tx3 px-4 break-words">
+      {e.type === 'contract' && <span className="badge bg-blue/15 text-blue-t !text-[10px] mr-1.5">Contrat</span>}
+      {e.body} · <time className="font-mono" dateTime={e.at}>{new Date(e.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</time>
+    </p>
+  )
+}
+
+/* ───────── Réponse ───────── */
+
+
+const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [ai, setAi] = useState({ busy: false, note: '' })
+  const poll = useRef(null)
+  const replies = useMemo(() => quickReplies(kind, data.prospect, data.suggested_reply), [kind, data.prospect, data.suggested_reply])
+  const reply = data.reply
+  const lastChannel = data.conversation.last?.channel
+  useEffect(() => () => clearTimeout(poll.current), [])
+
+  if (!reply.channel) {
+    // Pas d'email : les réponses rapides restent utiles, copiées pour un DM ou un WhatsApp envoyé à la main.
+    return (
+      <div className="shrink-0 border-t border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2">
+        <p className="text-sm text-tx2">{reply.reason}</p>
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="Copier une réponse rapide">
+          {replies.map(r => (
+            <button key={r.id} type="button" onClick={async () => { await navigator.clipboard?.writeText(r.text); setAi({ busy: false, note: `« ${r.label} » copiée : colle-la dans ton DM ou ton WhatsApp.` }) }}
+              className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-full border text-xs font-bold
+                ${r.suggested ? 'border-blue/60 bg-blue/15 text-blue-t' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}>
+              Copier : {r.label}
+            </button>
+          ))}
+        </div>
+        {ai.note && <p className="text-[11px] text-tx2">{ai.note}</p>}
+      </div>
+    )
+  }
+
+  async function send() {
+    if (!text.trim() || sending) return
+    setSending(true); setError('')
+    try {
+      await conv.reply(kind, id, { body: text, reply_to: reply.reply_to, subject: reply.subject })
+      setText(''); setAi({ busy: false, note: '' })
+      onSent('Réponse mise en file d’attente dans le même fil : elle part dans la minute.')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  function apply(s) {
+    if (s?.status === 'done' && s.text) {
+      setText(s.text)
+      setAi({ busy: false, note: s.demo ? 'Suggestion fictive (mode démo). Relis-la avant d’envoyer.' : 'Brouillon rédigé par l’IA : relis-le et adapte-le avant d’envoyer.' })
+      return true
+    }
+    if (s?.status === 'failed') {
+      setAi({ busy: false, note: `La suggestion a échoué : ${s.error || 'réessaie dans un instant.'}` })
+      return true
+    }
+    return false
+  }
+
+  async function suggest() {
+    setAi({ busy: true, note: '' })
+    try {
+      const s = await conv.suggest(kind, id)
+      if (apply(s)) return
+      const started = Date.now()
+      const tick = async () => {
+        try {
+          const r = await conv.suggestion(kind, id)
+          if (apply(r)) return
+        } catch { /* on réessaie */ }
+        if (Date.now() - started > 90_000) setAi({ busy: false, note: 'Le robot n’a pas encore répondu. Réessaie dans un instant.' })
+        else poll.current = setTimeout(tick, 2500)
+      }
+      poll.current = setTimeout(tick, 2000)
+    } catch (e) {
+      setAi({ busy: false, note: e.message })
+    }
+  }
+
+  return (
+    <div className="shrink-0 border-t border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
+      <div className="flex gap-1.5 overflow-x-auto pb-0.5 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="Réponses rapides">
+        {replies.map(r => (
+          <button key={r.id} type="button" onClick={() => setText(r.text)}
+            className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-full border text-xs font-bold transition-colors
+              ${r.suggested ? 'border-blue/60 bg-blue/15 text-blue-t' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
+            title={r.suggested ? 'Réponse conseillée d’après le dernier message reçu' : undefined}>
+            {r.label}{r.suggested && <span className="sr-only"> (conseillée)</span>}
+          </button>
+        ))}
+        <button type="button" onClick={suggest} disabled={!data.ai.available || ai.busy}
+          className="shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-full border border-white/10 text-xs font-bold text-tx2 hover:text-white hover:border-white/25 disabled:opacity-50 disabled:hover:text-tx2 inline-flex items-center gap-1.5"
+          title={data.ai.available ? 'L’IA rédige un brouillon d’après les derniers messages (adresses et numéros retirés)' : data.ai.reason}>
+          {ai.busy ? <Spinner size={12} /> : <SparkIcon />} Suggérer une réponse
+        </button>
+      </div>
+      {!data.ai.available && <p className="text-[11px] text-tx3">{data.ai.reason}</p>}
+      {ai.note && <p className="text-[11px] text-tx2">{ai.note}</p>}
+      {lastChannel && lastChannel !== 'email' && lastChannel !== 'form' && (
+        <p className="text-[11px] text-tx3">Le dernier échange est passé par {CHANNELS[lastChannel]} : la réponse ci-dessous part par email.</p>
+      )}
+      <label htmlFor={`reply-${id}`} className="sr-only">Votre réponse</label>
+      <textarea
+        id={`reply-${id}`} ref={ref} rows={3} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
+        onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } }}
+        placeholder={kind === 'brand' ? 'Votre réponse (vous)…' : 'Ta réponse (tu)…'}
+        className="input w-full resize-y min-h-[84px] max-h-[40vh] text-sm"
+      />
+      {error && <p className="text-xs text-red">{error}</p>}
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}`}>
+          {reply.subject} · à {reply.to}
+        </p>
+        <button type="button" className="btn-blue btn-sm shrink-0" onClick={send} disabled={!text.trim() || sending} aria-keyshortcuts="Control+Enter">
+          {sending ? <Spinner /> : <SendIcon />} Envoyer
+        </button>
+      </div>
+    </div>
+  )
+})
+
+/* ───────── Icônes ───────── */
+const Svg = ({ children, size = 15 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
 )
+const BackIcon = () => <Svg size={20}><path d="M15 18 9 12l6-6" /></Svg>
+const CheckIcon = () => <Svg><path d="M20 6 9 17l-5-5" /></Svg>
+const ClockIcon = () => <Svg><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Svg>
+const SendIcon = () => <Svg><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></Svg>
+const SparkIcon = () => <Svg size={13}><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6" /></Svg>

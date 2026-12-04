@@ -8,6 +8,9 @@ import { Alert, DomainChip, Drawer, ScoreDots, Spinner, prospectName, statusLabe
 import { AiInsight, EditForm, Infos, KeyFigures } from './prospect/Infos'
 import { Sequences, TaskModal, Tasks, Timeline } from './prospect/Suivi'
 import { CopyIcon, Icon } from './prospect/outils'
+import { Contacts } from './prospect/Contacts'
+import { IdentityCard, WhatsAppPanel } from './prospect/Identite'
+import ProspectForms from './forms/ProspectForms'
 
 /** Fiche prospect : tout ce qu'on sait d'une marque ou d'un créateur, et tout ce qu'on peut faire avec. */
 export default function ProspectDrawer({ kind, id, onClose }) {
@@ -51,7 +54,7 @@ export default function ProspectDrawer({ kind, id, onClose }) {
     )
   }
 
-  const { prospect: p, timeline, sequences, tasks } = data
+  const { prospect: p, timeline, sequences, tasks, contacts = [], exclusion = null } = data
   const name  = prospectName(kind, p)
   const email = kind === 'brand' ? (p.email_decideur || p.email_contact) : p.email
 
@@ -70,6 +73,12 @@ export default function ProspectDrawer({ kind, id, onClose }) {
   return (
     <Drawer title={`Fiche de ${name}`} onClose={close} header={<Header kind={kind} p={p} />}>
       {error && <Alert tone="error">La fiche n’a pas pu être rechargée : {error}</Alert>}
+      <IdentityCard kind={kind} p={p} contacts={contacts} />
+      {exclusion && (
+        <Alert tone="warn">
+          Dans la liste d’exclusion ({exclusion.reason_label} : {exclusion.value}) : ne pas contacter, aucune relance ne partira.
+        </Alert>
+      )}
 
       {/* Actions rapides */}
       <div className="space-y-2">
@@ -85,10 +94,12 @@ export default function ProspectDrawer({ kind, id, onClose }) {
             Pas d’adresse email sur cette fiche : ajoute-en une avec « Modifier » pour pouvoir lui écrire.
           </p>
         )}
-        <button type="button" className="btn-ghost btn-sm min-h-[40px] w-full sm:w-auto"
-          onClick={() => { onClose(); navigate(`/contracts?new=1&${kind === 'brand' ? 'brand_id' : 'creator_id'}=${id}`) }}>
-          Générer un contrat
-        </button>
+        <WhatsAppPanel kind={kind} p={p} contacts={contacts} exclusion={exclusion}>
+          <button type="button" className="btn-ghost btn-sm min-h-[40px] w-full sm:w-auto"
+            onClick={() => { onClose(); navigate(`/contracts?new=1&${kind === 'brand' ? 'brand_id' : 'creator_id'}=${id}`) }}>
+            Générer un contrat
+          </button>
+        </WhatsAppPanel>
       </div>
 
       <KeyFigures kind={kind} p={p} timeline={timeline} />
@@ -97,6 +108,8 @@ export default function ProspectDrawer({ kind, id, onClose }) {
       {editing
         ? <EditForm kind={kind} p={p} onClose={() => setEditing(false)} />
         : <Infos kind={kind} p={p} onEdit={() => setEditing(true)} />}
+      <Contacts kind={kind} prospectId={id} contacts={contacts} />
+      <ProspectForms kind={kind} id={id} />
 
       <Tasks tasks={tasks} onPlan={() => setModal({ type: 'task' })} />
       <Sequences sequences={sequences} onEnroll={() => setModal({ type: 'enroll' })} />

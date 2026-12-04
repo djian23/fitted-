@@ -322,7 +322,8 @@ def apply_reply(original: dict, sentiment: str, label: str, mail: dict | None = 
                 execute(f"INSERT INTO tasks ({col}, title) VALUES (%s, %s)", [pid, title])
             log_activity(kind, pid, "system", f"Réponse automatique : {addr or 'le contact'} ne fait plus partie de la société")
         elif info.get("back_on"):
-            back = datetime.combine(info["back_on"] + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc).replace(hour=8)
+            from calendar_fr import at_paris, next_business_day     # lendemain du retour, s'il est ouvré, à 9 h (Paris)
+            back = at_paris(next_business_day(info["back_on"] + timedelta(days=1)))
             execute(f"UPDATE prospect_sequences SET next_send_at = GREATEST(next_send_at, %s) "
                     f"WHERE {col} = %s AND status = 'active'", [back, pid])
             log_activity(kind, pid, "system", f"Absent jusqu'au {info['back_on']:%d/%m} : prochaine relance après son retour")
@@ -338,9 +339,14 @@ def apply_reply(original: dict, sentiment: str, label: str, mail: dict | None = 
             log_activity(kind, pid, "status", "Demande de ne plus être contacté → Perdu, ajouté à la liste d'exclusion")
         else:
             log_activity(kind, pid, "status", "Réponse négative reçue → Perdu, relances arrêtées")
+        from outreach.followups import after_reply                  # motif de perte
+        after_reply(kind, pid, sentiment, info)
         return
     execute(f"UPDATE {table} SET status = 'replied' WHERE id = %s "
             "AND status IN ('discovered', 'qualified', 'contacted')", [pid])
+    from outreach.followups import after_reply                      # « recontactez-moi en mars » : tâche datée, report
+    if after_reply(kind, pid, sentiment, info):
+        return
     title = f"Répondre à {label}"
     if not fetchone(f"SELECT 1 FROM tasks WHERE {col} = %s AND done_at IS NULL AND title = %s", [pid, title]):
         execute(f"INSERT INTO tasks ({col}, title) VALUES (%s, %s)", [pid, title])
@@ -356,7 +362,8 @@ def process_inbound(mail: dict, own_email: str, signature: str = "") -> bool:
         return False
     original = find_original(mail)
     if not original:
-        return False
+        from outreach.followups import inbound_lead                 # prospect connu, jamais contacté : lead entrant
+        return inbound_lead(mail, signature)
     info = {}
     if mail["bounce"]:
         sentiment = "bounce"

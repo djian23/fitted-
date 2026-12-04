@@ -20,6 +20,18 @@ export default function MessagePreview({ canal, steps, index, sample, mail }) {
   if (!step) return null
   const { vars, name, email } = sample
 
+  if (canal === 'whatsapp') {
+    return (
+      <div className="space-y-2">
+        <p className="text-xs text-tx3">WhatsApp à <span className="text-tx2">{name}</span>, envoyé à la main</p>
+        <div className="ml-auto max-w-[92%] w-fit rounded-2xl rounded-br-md bg-green/20 text-white text-sm leading-relaxed px-3.5 py-2.5 whitespace-pre-wrap break-words">
+          <DmText template={step.body} vars={vars} />
+        </div>
+        <p className="text-xs text-tx3">Une tâche « À faire » ouvre WhatsApp avec ce texte : tu le relis et l’envoies depuis ton téléphone.</p>
+      </div>
+    )
+  }
+
   if (canal === 'instagram_dm') {
     return (
       <div className="space-y-2">

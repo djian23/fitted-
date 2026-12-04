@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections import Counter
+from datetime import datetime, timezone
 
 import httpx
 
@@ -341,6 +342,10 @@ EFFECTIFS = {"NN": "Aucun salarié", "00": "Aucun salarié", "01": "1 à 2 salar
              "52": "5 000 à 9 999 salariés", "53": "10 000 salariés et plus"}
 
 
+def _legal_title(text: str | None) -> str | None:
+    return (text.title() if text and text.isupper() else text) or None
+
+
 def _finances(finances) -> tuple[int | None, int | None]:
     """(chiffre d'affaires, année) du dernier exercice publié."""
     if not isinstance(finances, dict):
@@ -412,6 +417,12 @@ def from_registre(client: httpx.Client, search: dict, preset: dict, limit: int) 
                     "code_postal": siege.get("code_postal") or None,
                     "effectif": EFFECTIFS.get(str(c.get("tranche_effectif_salarie") or siege.get("tranche_effectif_salarie") or "")),
                     "chiffre_affaires": ca, "annee_ca": annee,
+                    # identité légale, affichée sur la fiche (raison sociale, siège, dirigeant)
+                    "raison_sociale": _legal_title(c.get("nom_raison_sociale") or c.get("nom_complet")),
+                    "siret": siege.get("siret") or None,
+                    "adresse_siege": (siege.get("adresse") or "").title() or None,
+                    "dirigeant": " ".join(x for x in (prenom, nom) if x) or None,
+                    "legal_checked_at": datetime.now(timezone.utc),
                     "source_keyword": key,
                     "source": "registre",
                 }, search, stats)

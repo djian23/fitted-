@@ -109,8 +109,9 @@ def upsert_brand(data: dict) -> tuple[dict | None, bool]:
     existing = find_brand(data)
     if existing:
         patch = {}
+        manual = set(existing.get("champs_manuels") or [])     # saisi à la main : jamais remplacé
         for k, v in data.items():
-            if k in ("status", "score", "search_id", "source", "nom"):
+            if k in ("status", "score", "search_id", "source", "nom") or k in manual:
                 continue
             if k in ("a_pub_meta", "est_ecommerce"):
                 if v and not existing.get(k):
@@ -146,10 +147,14 @@ def upsert_creator(data: dict) -> tuple[dict | None, bool]:
     """Retourne (créateur, créé ?). Rafraîchit les chiffres, garde statut / niche / email connus."""
     data = {k: v for k, v in data.items() if v is not None}
     cols = list(data.keys())
-    updates = [f"{c} = EXCLUDED.{c}" for c in cols if c in CREATOR_REFRESH]
-    for c in ("email", "telephone", "niche", "source_tag", "search_id", "tiktok_handle", "youtube_url"):
+    # un champ saisi à la main dans le CRM (champs_manuels) n'est jamais remplacé par un nouveau passage
+    keep = "'{c}' = ANY(creators.champs_manuels)"
+    updates = [f"{c} = CASE WHEN {keep.format(c=c)} THEN creators.{c} ELSE EXCLUDED.{c} END"
+               for c in cols if c in CREATOR_REFRESH]
+    for c in ("email", "telephone", "niche", "source_tag", "search_id", "tiktok_handle", "youtube_url", "whatsapp",
+              "whatsapp_source"):
         if c in cols:
-            updates.append(f"{c} = COALESCE(creators.{c}, EXCLUDED.{c})")
+            updates.append(f"{c} = CASE WHEN {keep.format(c=c)} THEN creators.{c} ELSE COALESCE(creators.{c}, EXCLUDED.{c}) END")
     updates.append("last_scraped_at = NOW()")
     row = execute(
         f"INSERT INTO creators ({', '.join(cols)}, last_scraped_at) "

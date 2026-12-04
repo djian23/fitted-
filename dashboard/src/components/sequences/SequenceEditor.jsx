@@ -5,7 +5,7 @@ import { DOMAINS, domainLabel } from '../../lib/domains'
 import DomainOptions from '../DomainOptions'
 import {
   DEFAULT_DELAY, MAX_STEPS, SAMPLE_PROFILES, countWords, dayLabel, render, sampleProspect, stepDays,
-  variableIssues, variablesFor,
+  WHATSAPP_TEMPLATES, variableIssues, variablesFor,
 } from '../../lib/templates'
 import { Alert, Field, Page, PageHeader, Section, Seg } from '../ui'
 import MessagePreview from './MessagePreview'
@@ -13,7 +13,10 @@ import { Choice, Icon, Toggle, plural } from './parts'
 
 /* ───────── Formulaire ───────── */
 let uid = 0
-const withKey = (s) => ({ subject: s.subject || '', body: s.body || '', delay_days: s.delay_days, _k: ++uid })
+const withKey = (s) => ({ subject: s.subject || '', body: s.body || '', delay_days: s.delay_days,
+  ...(s.canal === 'whatsapp' ? { canal: 'whatsapp' } : {}), _k: ++uid })
+// Étape WhatsApp : rien ne part tout seul, le robot crée une tâche « À faire » avec le lien wa.me prérempli
+const isWa = (s) => s?.canal === 'whatsapp'
 // Le premier message part dès l'inscription ; une relance attend au moins un jour (0 = 3 jours pour le worker)
 const fixDelays = (steps) => steps.map((s, i) => ({ ...s, delay_days: i === 0 ? 0 : Math.min(60, Math.max(1, parseInt(s.delay_days, 10) || DEFAULT_DELAY)) }))
 
@@ -50,8 +53,10 @@ function AutoTextarea({ innerRef, value, visible, ...props }) {
 function StepCard({ step, index, count, day, form, sample, mail, variables, onChange, onMove, onRemove, onFocus }) {
   const [tab, setTab] = useState('edit')          // mobile : écrire ou voir l'aperçu sur place
   const subjectRef = useRef(null), bodyRef = useRef(null), lastField = useRef('body')
-  const isEmail = form.canal === 'email'
+  const wa = isWa(step)
+  const isEmail = form.canal === 'email' && !wa
   const first = index === 0
+  const firstEmail = isEmail && form.steps.findIndex(s => !isWa(s)) === index
   const words = countWords(render(step.body, sample.vars))
   const issues = [...variableIssues(step.body, form.target_type), ...(isEmail ? variableIssues(step.subject, form.target_type) : [])]
   if (/\{accroche\}(?![.!?…:;,])/.test(step.body)) issues.push('{accroche} n’a pas de ponctuation finale : ajoute un point juste après')
@@ -77,6 +82,7 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
         <div className="min-w-0 flex items-center gap-2.5">
           <span className="font-mono text-xs tabular-nums px-2 py-1 rounded-md bg-blue/15 text-blue-t shrink-0">{dayLabel(day)}</span>
           <h3 className="text-sm font-bold text-white truncate">{first ? 'Premier message' : `Relance ${index}`}</h3>
+          {wa && <span className="badge bg-green/15 text-green shrink-0">WhatsApp · manuel</span>}
         </div>
         <div className="flex items-center shrink-0 -mr-1.5">
           <button type="button" className={iconBtn} onClick={() => onMove(-1)} disabled={first}
@@ -88,8 +94,14 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
         </div>
       </div>
 
+      {wa && (
+        <p className="text-xs text-tx3 -mt-1 leading-relaxed">
+          Rien n’est envoyé automatiquement : à l’échéance, une tâche « À faire » est créée avec le lien WhatsApp prérempli.
+          Sans WhatsApp publié ni mobile connu, l’étape est passée.
+        </p>
+      )}
       {first ? (
-        <p className="text-xs text-tx3 -mt-1">Part au premier créneau d’envoi après l’inscription du prospect.</p>
+        <p className="text-xs text-tx3 -mt-1">{wa ? 'Tâche créée dès l’inscription du prospect.' : 'Part au premier créneau d’envoi après l’inscription du prospect.'}</p>
       ) : (
         <label className="flex items-center gap-2.5 text-sm text-tx2 -mt-1">
           <input
@@ -110,12 +122,12 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
       <div className={`space-y-3.5 ${tab === 'preview' ? 'hidden lg:block' : ''}`}>
         {isEmail && (
           <Field
-            label={first ? 'Objet' : 'Objet (facultatif)'}
-            hint={first ? null : 'Laisse vide : la relance part en réponse au message précédent, dans la même conversation. Si tu écris un objet, il remplace le « Re: ».'}
+            label={firstEmail ? 'Objet' : 'Objet (facultatif)'}
+            hint={firstEmail ? null : 'Laisse vide : la relance part en réponse au message précédent, dans la même conversation. Si tu écris un objet, il remplace le « Re: ».'}
           >
             <input
               ref={subjectRef} className="input" maxLength={200} value={step.subject}
-              placeholder={first ? 'Ex. Des créateurs vérifiés pour {marque}' : `Re: ${previousSubject || 'objet du premier email'}`}
+              placeholder={firstEmail ? 'Ex. Des créateurs vérifiés pour {marque}' : `Re: ${previousSubject || 'objet du premier email'}`}
               onChange={e => onChange({ subject: e.target.value })} onFocus={() => { lastField.current = 'subject' }}
             />
           </Field>
@@ -143,8 +155,9 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
           />
           <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 text-xs">
             <span className="text-tx3">Clique sur une variable pour l’insérer à l’endroit du curseur.</span>
-            <span className={`font-mono tabular-nums ${first && isEmail && words > 110 ? 'text-amber' : 'text-tx3'}`}>
-              {plural(words, 'mot')}{first && isEmail && words > 110 ? ' · vise 110 mots au plus pour un premier email' : ''}
+            <span className={`font-mono tabular-nums ${(firstEmail && words > 110) || (wa && words > 60) ? 'text-amber' : 'text-tx3'}`}>
+              {plural(words, 'mot')}{firstEmail && words > 110 ? ' · vise 110 mots au plus pour un premier email' : ''}
+              {wa && words > 60 ? ' · moins de 60 mots sur WhatsApp' : ''}
             </span>
           </div>
           {issues.map(text => <p key={text} className="text-xs text-amber font-mono break-words">{text}</p>)}
@@ -153,7 +166,7 @@ function StepCard({ step, index, count, day, form, sample, mail, variables, onCh
 
       {tab === 'preview' && (
         <div className="lg:hidden">
-          <MessagePreview canal={form.canal} steps={form.steps} index={index} sample={sample} mail={mail} />
+          <MessagePreview canal={wa ? 'whatsapp' : form.canal} steps={form.steps} index={index} sample={sample} mail={mail} />
         </div>
       )}
     </div>
@@ -192,6 +205,10 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
     setForm(f => ({ ...f, steps: [...f.steps, withKey({ delay_days: 4 })] }))
     setFocused(form.steps.length)
   }
+  function addWhatsAppStep() {
+    setForm(f => ({ ...f, steps: [...f.steps, withKey({ delay_days: 4, canal: 'whatsapp', body: WHATSAPP_TEMPLATES[f.target_type] })] }))
+    setFocused(form.steps.length)
+  }
   function removeStep(i) {
     setForm(f => ({ ...f, steps: fixDelays(f.steps.filter((_, j) => j !== i)) }))
   }
@@ -210,12 +227,14 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
 
   const problems = []
   if (!form.nom.trim()) problems.push('Donne un nom à la séquence')
-  if (isEmail && !form.steps[0].subject.trim()) problems.push('Écris l’objet du premier email')
+  const firstEmailStep = form.steps.find(s => !isWa(s))
+  if (isEmail && firstEmailStep && !firstEmailStep.subject.trim()) problems.push('Écris l’objet du premier email')
   form.steps.forEach((s, i) => { if (!s.body.trim()) problems.push(`Écris le message ${i === 0 ? 'de la première étape' : `de la relance ${i}`}`) })
 
   async function save() {
     setBusy(true); setError('')
-    const steps = fixDelays(form.steps).map(s => ({ subject: isEmail ? s.subject.trim() : '', body: s.body.trim(), delay_days: s.delay_days }))
+    const steps = fixDelays(form.steps).map(s => ({ subject: isEmail && !isWa(s) ? s.subject.trim() : '', body: s.body.trim(), delay_days: s.delay_days,
+                                                    ...(isWa(s) ? { canal: 'whatsapp' } : {}) }))
     const common = { nom: form.nom.trim(), steps, auto_domaine: form.auto_domaine || null, auto_score_min: form.auto_score_min }
     try {
       if (editing) {
@@ -372,6 +391,9 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                 <button type="button" className="btn-ghost" onClick={addStep} disabled={form.steps.length >= MAX_STEPS}>
                   <Icon name="plus" /> Ajouter une relance
                 </button>
+                <button type="button" className="btn-ghost" onClick={addWhatsAppStep} disabled={form.steps.length >= MAX_STEPS}>
+                  <Icon name="plus" /> Étape WhatsApp (manuelle)
+                </button>
                 <span className="text-xs text-tx3">
                   {form.steps.length >= MAX_STEPS
                     ? `Une séquence compte ${MAX_STEPS} étapes au maximum.`
@@ -428,7 +450,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
               ))}
             </div>
           </div>
-          <MessagePreview canal={form.canal} steps={form.steps} index={previewIndex} sample={sample} mail={mail} />
+          <MessagePreview canal={isWa(form.steps[previewIndex]) ? 'whatsapp' : form.canal} steps={form.steps} index={previewIndex} sample={sample} mail={mail} />
           <p className="text-xs text-tx3 leading-relaxed border-t border-white/8 pt-3">
             Prospect fictif. Les passages <mark className="bg-blue/20 text-blue-t rounded-[4px] px-1">surlignés</mark> changent pour chaque prospect.
           </p>

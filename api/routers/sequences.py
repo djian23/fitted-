@@ -15,6 +15,7 @@ class Step(BaseModel):
     subject: str = Field("", max_length=200)
     body: str = Field(min_length=1, max_length=10000)
     delay_days: int = Field(3, ge=0, le=60)
+    canal: Optional[Literal["whatsapp"]] = None    # étape manuelle : une tâche avec le lien wa.me prérempli, rien d'automatique
 
 
 class SequenceCreate(BaseModel):
@@ -43,7 +44,8 @@ class Enroll(BaseModel):
 def check(canal: str, target: str, steps: list[Step]):
     if canal == "instagram_dm" and target != "creator":
         raise HTTPException(400, "Les DMs Instagram ne sont possibles que vers les créateurs")
-    if canal == "email" and not steps[0].subject.strip():
+    first = next((s for s in steps if s.canal != "whatsapp"), None)
+    if canal == "email" and first and not first.subject.strip():
         raise HTTPException(400, "Le premier email doit avoir un objet")
 
 
@@ -87,7 +89,7 @@ def create_sequence(body: SequenceCreate):
     return execute(
         "INSERT INTO sequences (nom, target_type, canal, steps, auto_enroll, auto_domaine, auto_score_min) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *",
-        [body.nom.strip(), body.target_type, body.canal, Json([s.model_dump() for s in body.steps]),
+        [body.nom.strip(), body.target_type, body.canal, Json([s.model_dump(exclude_none=True) for s in body.steps]),
          body.auto_enroll, body.auto_domaine or None, body.auto_score_min])
 
 
@@ -99,7 +101,7 @@ def update_sequence(seq_id: UUID, body: SequenceUpdate):
     data = body.model_dump(exclude_unset=True)
     if "steps" in data:
         check(seq["canal"], seq["target_type"], body.steps)
-        data["steps"] = Json(data["steps"])
+        data["steps"] = Json([s.model_dump(exclude_none=True) for s in body.steps])
     if "auto_domaine" in data:
         data["auto_domaine"] = data["auto_domaine"] or None
     if not data:

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, notifyChanged } from '../api'
 import { useProspect } from '../components/prospect-context'
+import { WhatsAppTaskLink } from '../components/prospect/Identite'
 import { Alert, DomainChip, Field, Kpi, Modal, Page, PageHeader, Seg, Spinner, StatusBadge, fmtDate, fmtInt, fmtNum, timeAgo, useDebounced, useOnChanged } from '../components/ui'
 
 /* ───────── Dates (les échéances sont des jours, sans heure) ───────── */
@@ -244,6 +245,7 @@ function TaskRow({ t, onToggle, onPatch, onRemove }) {
                 ? <span className="font-mono text-xs text-tx3 tabular-nums">Terminée {timeAgo(t.done_at)}</span>
                 : <span className={`font-mono text-xs tabular-nums ${late ? 'text-red' : 'text-tx2'}`}>{dueLabel(t.due_date)}</span>}
             </p>
+            {!isDone && t.link && <div className="mt-2"><WhatsAppTaskLink task={t} /></div>}
           </div>
 
           {panel !== 'edit' && (

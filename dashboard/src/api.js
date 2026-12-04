@@ -72,6 +72,14 @@ export const api = {
   bulkStatus:     (kind, ids, status) => post(`${base(kind)}/bulk`, { ids, status }),
   addNote:        (kind, id, body) => post(`${base(kind)}/${id}/notes`, { body }),
   sendEmail:      (kind, id, subject, body) => post(`${base(kind)}/${id}/email`, { subject, body }),
+  // WhatsApp : rien n'est envoyé d'ici, on note l'ouverture du lien wa.me puis le message envoyé à la main
+  whatsapp:       (kind, id, data) => post(`${base(kind)}/${id}/whatsapp`, data),
+
+  // Contacts d'une fiche (le principal d'une marque est son décideur)
+  contacts:       (kind, prospectId) => req(`/api/contacts?${qs({ kind, prospect_id: prospectId })}`),
+  createContact:  (data) => post('/api/contacts', data),
+  updateContact:  (id, data) => patch(`/api/contacts/${id}`, data),
+  deleteContact:  (id) => del(`/api/contacts/${id}`),
   exportCsv: async (kind, params) => {
     const r = await raw(`${base(kind)}/export?${qs(params)}`)
     const url = URL.createObjectURL(await r.blob())

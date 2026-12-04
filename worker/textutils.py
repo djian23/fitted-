@@ -241,7 +241,8 @@ def render(template: str, variables: dict) -> str:
     """Remplace {prenom}, {marque}… ; une variable vide ne laisse pas de trou."""
     out = template or ""
     for k, v in variables.items():
-        out = out.replace("{" + k + "}", str(v or "").strip())
+        if "{" + k + "}" in out:             # valeur calculée seulement si elle sert ({lien_formulaire} crée un lien)
+            out = out.replace("{" + k + "}", str(v or "").strip())
     out = re.sub(r"\{[a-z_]+\}", "", out)
     out = re.sub(r"[ \t]+([,.])", r"\1", out)
     out = re.sub(r"[ \t]{2,}", " ", out)

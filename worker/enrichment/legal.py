@@ -84,10 +84,12 @@ def _names(c: dict) -> set[str]:
     names += siege.get("liste_enseignes") or []
     out = set()
     for n in names:
-        f = LEGAL_FORMS.sub(" ", fold(n))
-        f = re.sub(r"\s+", " ", re.sub(r"\(.*?\)", " ", f)).strip()
-        if f:
-            out.add(f)
+        raw = str(n or "")
+        # « MAISON LUNE (LUNE PARIS) » : la raison sociale et le nom entre parenthèses comptent chacun
+        for part in [re.sub(r"\(.*?\)", " ", raw)] + re.findall(r"\((.*?)\)", raw):
+            f = re.sub(r"\s+", " ", LEGAL_FORMS.sub(" ", fold(part))).strip()
+            if f:
+                out.add(f)
     return out
 
 

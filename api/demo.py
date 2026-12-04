@@ -90,7 +90,8 @@ def _seeded_at() -> float | None:
         with cursor("public") as cur:
             # Une démo créée avant l'ajout des contrats est recréée (tables manquantes)
             cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at' "
-                        "AND to_regclass('demo.contract_mails') IS NOT NULL")
+                        "AND to_regclass('demo.contract_mails') IS NOT NULL AND to_regclass('demo.form_hits') IS NOT NULL "
+                        "AND to_regclass('demo.conversation_state') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
@@ -197,6 +198,9 @@ def tick():
                 cur.execute("UPDATE brands SET status = 'contacted' WHERE id = %s AND status IN ('discovered', 'qualified')", [m["brand_id"]])
             if m["creator_id"]:
                 cur.execute("UPDATE creators SET status = 'contacted' WHERE id = %s AND status IN ('discovered', 'qualified')", [m["creator_id"]])
+        # Lien personnel de formulaire dans un email « envoyé » : jeton masqué, comme le fait le robot
+        cur.execute(r"UPDATE messages SET body = regexp_replace(body, '(/f/)(?!public/)[A-Za-z0-9_-]{32}', '\1[lien personnel]', 'g') "
+                    "WHERE direction = 'outbound' AND status = 'sent' AND body ~ '/f/[A-Za-z0-9_-]{32}'")
         # Emails de contrat (invitation, code, confirmation) → « envoyés », code et lien effacés du corps
         cur.execute("SELECT id, body, redact FROM contract_mails WHERE status = 'queued'")
         for m in cur.fetchall():
@@ -329,7 +333,7 @@ def seed(cur):
             email_decideur=f"direction@{slug}.example" if i % 5 == 0 and site else None,
             prenom_decideur=["Camille", "Inès", "Hugo", "Léa", None][i % 5], nom_decideur=["Roux", "Morel", "Garnier", "Faure", None][i % 5],
             secteur=dom, code_naf="47.71Z" if src == "registre" else None, ville=VILLES[i % 7],
-            siren=f"{900000000 + i}" if src == "registre" else None,
+            siren="0000000%02d" % (i + 1) if src == "registre" else None,
             date_creation=date(2015 + i % 9, 1 + i % 12, 10) if src == "registre" else None,
             est_ecommerce=site and i % 3 != 0, a_pub_meta=src == "meta_ads" or i % 7 == 0, source=src, status=st,
             notes="Rencontrée au salon (fictif)." if i == 3 else None,
@@ -447,9 +451,95 @@ def seed(cur):
     for j, (job, st) in enumerate([("score_all", "done"), ("enrich_websites", "done"), ("analyse_ia", "done")]):
         ins("job_requests", dict(job=job, status=st, requested_at=ago(0, j + 1), started_at=ago(0, j + 1), finished_at=ago(0, j + 1)))
     _seed_contracts(cur, brands, creators, ago)
+    _seed_fiches(cur, brands, creators, ago)
+    _seed_forms(cur, brands, creators, ago)
+    _seed_conversations(cur, seq_b, seq_c, ago)
     import demo_history                      # un an d'historique pour les vues par mois et par année
     demo_history.seed_history(cur, now)
     rng.random()
+
+
+# ── Identité des fiches : infos légales, réseaux, contacts, WhatsApp (tout est fictif) ──────────────────
+# SIREN « 0000000xx » et numéros « +33 6 00 00 00 xx » : réservés à la démo, n'appartiennent à personne.
+ROLES = ["Fondatrice", "Directrice marketing", "Fondateur", "Responsable communication"]
+
+
+def _seed_fiches(cur, brands, creators, ago):
+    from urllib.parse import quote
+    mobile = lambda n: "+336000000%02d" % n
+    cur.execute("SELECT id, nom, domaine, instagram_handle, source, ville, prenom_decideur, nom_decideur, email_decideur "
+                "FROM brands")
+    rows = {r["id"]: r for r in cur.fetchall()}
+    for i, ref in enumerate(brands):
+        b, sets = rows[ref["id"]], {}
+        slug = _slug(b["nom"])
+        if b["source"] == "registre" or i % 3 == 0:          # registre, ou mentions légales du site
+            sets.update(siren="0000000%02d" % (i + 1), siret="0000000%02d00012" % (i + 1),
+                        raison_sociale=f"{b['nom'].upper()} SAS (fictive)",
+                        adresse_siege=f"{10 + i} rue Imaginaire, 750{10 + i % 10} {b['ville'] or 'Paris'}",
+                        dirigeant=f"{b['prenom_decideur'] or 'Alex'} {b['nom_decideur'] or 'Martin'}, Président",
+                        legal_checked_at=ago(2))
+        if b["instagram_handle"] and i % 3 != 2:
+            sets.update(instagram_engagement=round(1.6 + (i % 6) * 0.55, 3), instagram_dernier_post_at=ago(1 + i % 9),
+                        instagram_checked_at=ago(1))
+        if b["domaine"]:
+            if i % 2 == 0:
+                sets["contact_url"] = f"https://{b['domaine']}/pages/contact"
+            if i % 4 == 0:
+                sets.update(linkedin_url=f"https://www.linkedin.com/company/{slug}-demo",
+                            pinterest_url=f"https://www.pinterest.fr/{slug}demo/")
+            if i % 6 == 0:
+                sets["youtube_url"] = f"https://www.youtube.com/@{slug}demo"
+        if i in (0, 7, 12, 16):
+            sets.update(whatsapp=mobile(i), whatsapp_source="site (page contact)" if i % 2 == 0 else "site")
+        if sets:
+            cur.execute(f"UPDATE brands SET {', '.join(f'{k} = %s' for k in sets)} WHERE id = %s",
+                        list(sets.values()) + [ref["id"]])
+        if b["prenom_decideur"] or b["email_decideur"]:     # le décideur de la fiche est son contact principal
+            cur.execute("INSERT INTO contacts (brand_id, nom, role, email, linkedin, source, principal) "
+                        "VALUES (%s, %s, %s, %s, %s, 'fiche', TRUE)",
+                        [ref["id"], " ".join(x for x in (b["prenom_decideur"], b["nom_decideur"]) if x) or None,
+                         ROLES[i % 4], b["email_decideur"],
+                         f"https://www.linkedin.com/in/{_slug(b['prenom_decideur'] or 'contact')}-demo-{i}" if i % 3 == 1 else None])
+    extra = [(0, "Léa Faure", "Attachée de presse", "presse@{d}", None, None),
+             (1, "Sacha Blanc", "Responsable boutique", None, "06 00 00 00 21", None),
+             (3, "Hugo Garnier", "Responsable marketing", "marketing@{d}", None, mobile(13)),
+             (9, "Nina Leroy", "Chargée de partenariats", "partenariats@{d}", "06 00 00 00 29", None)]
+    for i, nom, role, email, tel, wa in extra:
+        d = rows[brands[i]["id"]]["domaine"] or f"{_slug(brands[i]['nom'])}.example"
+        cur.execute("INSERT INTO contacts (brand_id, nom, role, email, telephone, whatsapp, source, principal) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, 'manuel', NOT EXISTS (SELECT 1 FROM contacts WHERE brand_id = %s))",
+                    [brands[i]["id"], nom, role, email.format(d=d) if email else None, tel, wa, brands[i]["id"]])
+    cur.execute("UPDATE brands b SET prenom_decideur = split_part(c.nom, ' ', 1), nom_decideur = NULLIF(substr(c.nom, "
+                "length(split_part(c.nom, ' ', 1)) + 2), ''), email_decideur = c.email "
+                "FROM contacts c WHERE c.brand_id = b.id AND c.principal AND c.source = 'manuel'")
+
+    for i, src in ((0, "lien en bio Instagram"), (4, "bio Instagram"), (9, "bouton WhatsApp du profil Instagram"), (13, "lien en bio")):
+        cur.execute("UPDATE creators SET whatsapp = %s, whatsapp_source = %s WHERE id = %s", [mobile(40 + i), src, creators[i]["id"]])
+    cur.execute("UPDATE creators SET telephone = '06 00 00 00 66' WHERE id = %s", [creators[6]["id"]])
+    cur.execute("INSERT INTO contacts (creator_id, nom, role, email, telephone, source, principal) VALUES "
+                "(%s, 'Agence Lumière (fictive)', 'Agent', 'talents@agence-lumiere.example', '06 00 00 00 77', 'manuel', TRUE)",
+                [creators[2]["id"]])
+
+    # une marque qui a demandé à ne plus être contactée : le bouton WhatsApp reste bloqué
+    cur.execute("SELECT domaine FROM brands WHERE id = %s", [brands[7]["id"]])
+    dom = cur.fetchone()["domaine"]
+    if dom:
+        cur.execute("INSERT INTO suppressions (kind, value, reason) VALUES ('domain', %s, 'stop') ON CONFLICT DO NOTHING", [dom])
+
+    b = brands[0]
+    text = (f"Bonjour Camille, j'ai vu que {b['nom']} lance régulièrement de nouvelles pièces sur sa boutique en ligne. "
+            "Chez Fitted, nous sélectionnons des créateurs et créatrices mode vérifiés. Puis-je vous envoyer trois profils ?")
+    cur.execute("INSERT INTO tasks (brand_id, title, due_date, link) VALUES (%s, %s, %s, %s)",
+                [b["id"], f"WhatsApp : écrire à {b['nom']}", date.today(),
+                 f"https://wa.me/{mobile(0)[1:]}?text={quote(text, safe=chr(39) + '!()*-._~')}"])
+    p = brands[16]
+    cur.execute("INSERT INTO activities (brand_id, type, body, created_at) VALUES (%s, 'whatsapp', %s, %s)",
+                [p["id"], f"WhatsApp ouvert au {mobile(16)}", ago(1, 3)])
+    cur.execute("INSERT INTO messages (brand_id, type, direction, status, body, sent_at, created_at) "
+                "VALUES (%s, 'whatsapp', 'outbound', 'sent', %s, %s, %s)",
+                [p["id"], f"Bonjour, j'ai vu que {p['nom']} prépare une nouvelle collection. Puis-je vous envoyer trois profils ?",
+                 ago(1, 3), ago(1, 3)])
 
 
 # ── Contrats fictifs ──────────────────────────────────────────────────────────
@@ -564,7 +654,7 @@ def _seed_contracts(cur, brands, creators, ago):
     fitted = {"role": "fitted", "nom": DEMO_IDENTITY["representant"], "email": DEMO_IDENTITY["email"]}
     signed_b = brand_row(next(b for b in brands if b["st"] == "signed"))
     meeting_b = brand_row(next(b for b in brands if b["st"] == "meeting"))
-    deal = lambda b, rep: {"marque.siren": "900 000 0%02d" % (sum(map(ord, b["nom"])) % 90), "marque.adresse": f"12 rue Imaginaire, {b['ville']}",
+    deal = lambda b, rep: {"marque.siren": "000 000 0%02d" % (sum(map(ord, b["nom"])) % 90), "marque.adresse": f"12 rue Imaginaire, {b['ville']}",
                       "marque.representant": rep, "formule": "abonnement mensuel", "montant": "4 500",
                       "commission": "20", "marque.site": b["domaine"] or "marque.example"}
     contract("partenariat-marque", signed_b, "signed", 9, deal(signed_b, "Camille Roux"),
@@ -595,3 +685,245 @@ def _seed_contracts(cur, brands, creators, ago):
     cid = cur.fetchone()["id"]
     cur.execute("INSERT INTO contract_events (contract_id, type, detail, created_at) VALUES (%s, 'created', %s, %s)",
                 [cid, f"Depuis le modèle « {t['titre']} »", ago(0, 3)])
+
+
+# ── Formulaires fictifs ───────────────────────────────────────────────────────
+# Liens connus pour tester la page publique : /f/<jeton>?demo=1 et /f/public/marques?demo=1
+DEMO_FORM_TOKENS = {"marque": "demo-formulaire", "createur": "demo-createur", "repondu": "demo-repondu",
+                    "expire": "demo-expire", "brief": "demo-brief"}
+
+
+def _seed_forms(cur, brands, creators, ago):
+    import hashlib
+    import form_templates as ftpl
+    import forms_lib as fl
+    h = lambda s: hashlib.sha256(s.encode()).hexdigest()
+    forms = {}
+    for f in ftpl.DEFAULTS:
+        settings = {**f["settings"], **({"rendez_vous": "https://rendez-vous.example/fitted"} if f["target"] == "brand" else {})}
+        cur.execute("INSERT INTO forms (slug, public_slug, target, titre, intro, questions, settings, is_default, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+                    [f["slug"], f["public_slug"], f["target"], f["titre"], f["intro"], json.dumps(f["questions"]),
+                     json.dumps(settings), f["is_default"], ago(20)])
+        forms[f["slug"]] = cur.fetchone()
+    fq, fc, fb = forms["qualification-marque"], forms["inscription-createur"], forms["brief-campagne"]
+
+    def row(table, pid):
+        cur.execute(f"SELECT * FROM {table} WHERE id = %s", [pid])
+        return cur.fetchone()
+
+    def link(form, kind, pid, token, status, days, channel="email", expired=False):
+        col = "brand_id" if kind == "brand" else "creator_id"
+        at = ago(days)
+        cur.execute(f"INSERT INTO form_links (form_id, {col}, token_hash, channel, status, sent_at, opened_at, started_at, "
+                    "completed_at, expires_at, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    [form["id"], pid, h(token), channel, status, at,
+                     at + timedelta(hours=2) if status in ("opened", "started", "completed") else None,
+                     at + timedelta(hours=2, minutes=1) if status in ("started", "completed") else None,
+                     at + timedelta(hours=2, minutes=3) if status == "completed" else None,
+                     at - timedelta(days=1) if expired else at + timedelta(days=60), at])
+        return cur.fetchone()["id"]
+
+    def answer(form, kind, pid, token, days, answers, seen=True, source="lien", created_new=False):
+        lid = link(form, kind, pid, token, "completed", days) if source == "lien" else None
+        table = "brands" if kind == "brand" else "creators"
+        sub = fl.after_submit(cur, form, kind, row(table, pid), fl.clean_answers(form["questions"], answers), source,
+                              link_id=lid, created_new=created_new, consent=True, iph="demo", duration=95 + days * 7)
+        at = ago(days) + timedelta(hours=2, minutes=3)
+        cur.execute("UPDATE form_submissions SET created_at = %s, seen_at = %s WHERE id = %s",
+                    [at, at + timedelta(hours=1) if seen else None, sub["id"]])
+        return sub
+
+    by = lambda plist, st: [p for p in plist if p["st"] == st]
+    contacted, signed, qualified = by(brands, "contacted"), by(brands, "signed"), by(brands, "qualified")
+    c_contacted = by(creators, "contacted")
+
+    # À remplir (pour essayer la page), expiré, brief à remplir par un client
+    link(fq, "brand", contacted[0]["id"], DEMO_FORM_TOKENS["marque"], "sent", 1)
+    link(fq, "brand", qualified[0]["id"], DEMO_FORM_TOKENS["expire"], "opened", 75, expired=True)
+    link(fb, "brand", signed[0]["id"], DEMO_FORM_TOKENS["brief"], "sent", 2)
+    link(fc, "creator", c_contacted[0]["id"], DEMO_FORM_TOKENS["createur"], "opened", 1)
+    # Quelques envois sans réponse, pour l'entonnoir
+    for i, b in enumerate(contacted[3:7]):
+        link(fq, "brand", b["id"], f"demo-envoi-{i}", ["sent", "opened", "started", "opened"][i], 2 + i,
+             channel="sequence" if i % 2 else "email")
+    for i, c in enumerate(c_contacted[2:5]):
+        link(fc, "creator", c["id"], f"demo-envoi-c{i}", ["sent", "opened", "sent"][i], 3 + i, channel="sequence")
+
+    # Réponses : une marque chaude (alerte non vue), une marque tiède, un créateur, un brief, un lead entrant
+    answer(fq, "brand", contacted[1]["id"], DEMO_FORM_TOKENS["repondu"], 0, {
+        "objectif": "lancement", "produit": "Une nouvelle collection de lin lavé", "budget": "3-8k", "delai": "mois",
+        "nb_createurs": "3-5", "experience": "une_fois", "plateformes": ["instagram", "tiktok"], "role": "dirigeant",
+        "marque": contacted[1]["nom"], "contact_nom": "Inès Morel", "email": f"ines@{_slug(contacted[1]['nom'])}.example",
+        "telephone": "01 00 00 00 42", "contact_pref": "visio", "creneau": "mardi matin", "consentement": True}, seen=False)
+    answer(fq, "brand", contacted[2]["id"], "demo-tiede", 3, {
+        "objectif": "notoriete", "budget": "lt1k", "delai": "plus_tard", "nb_createurs": "1-2", "experience": "jamais",
+        "plateformes": ["instagram"], "role": "autre", "marque": contacted[2]["nom"], "contact_nom": "Hugo Garnier",
+        "email": f"hugo@{_slug(contacted[2]['nom'])}.example", "contact_pref": "email", "consentement": True})
+    answer(fc, "creator", c_contacted[1]["id"], "demo-createur-repondu", 2, {
+        "instagram": f"@{c_contacted[1]['nom']}.demo", "abonnes": 28000, "niche": "beaute", "ville": "Lyon",
+        "contenus": ["reels", "tutos", "ugc"], "tarif": "150-400", "dispo": "maintenant", "nom": "Camille Durand",
+        "email": "camille.durand@mail.example", "kit_media": "https://liens.example/camille-kit", "consentement": True})
+    answer(fb, "brand", signed[1]["id"], "demo-brief-repondu", 1, {
+        "produit": "Coffret de bougies parfumées en édition limitée (39 €)", "messages": "Fabriqué à la main en France ; cire végétale ; parfums de saison",
+        "lancement": (date.today() + timedelta(days=21)).isoformat(), "livrables": ["reels", "stories"], "nb_createurs": 4,
+        "budget": "3-8k", "eviter": "Pas de comparaison avec les grandes enseignes"})
+    lead = {"objectif": "ventes", "produit": "Nos maillots de bain recyclés", "budget": "8-20k", "delai": "3mois",
+            "nb_createurs": "6-10", "experience": "regulier", "plateformes": ["instagram", "tiktok", "youtube"],
+            "role": "marketing", "marque": "Maison Ondine", "contact_nom": "Léa Faure", "email": "lea@maisonondine.example",
+            "telephone": "01 00 00 00 77", "site": "maisonondine.example", "contact_pref": "appel",
+            "creneau": "jeudi après 14 h", "consentement": True}
+    ident = fl.identity(fq, fl.clean_answers(fq["questions"], lead))
+    new = fl.create_prospect(cur, fq, ident)
+    cur.execute("UPDATE brands SET secteur = 'mode', ville = 'Biarritz' WHERE id = %s", [new["id"]])
+    fl._log(cur, "brand", new["id"], "system", f"Lead entrant : fiche créée par le formulaire public « {fq['titre']} »")
+    answer(fq, "brand", new["id"], None, 0, lead, seen=False, source="public", created_new=True)
+
+
+# ── Messagerie : conversations fictives complètes (fil de 2 à 6 messages, relances adaptées à la réponse) ─
+# Marques et créatrice inventées (domaines .example), aucune donnée réelle.
+def _seed_conversations(cur, seq_b, seq_c, ago):
+    today = date.today()
+
+    def bday(d):                                   # prochain jour ouvré (week-end sauté), 9 h à Paris ≈ 8 h UTC
+        while d.weekday() >= 5:
+            d += timedelta(days=1)
+        return d
+
+    def at9(d):
+        return datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=8)
+
+    def brand(nom, dom, ville, prenom, nom_dec, status, **extra):
+        slug = _slug(nom)
+        row = dict(nom=nom, domaine=f"{slug}.example", email_contact=f"contact@{slug}.example", prenom_decideur=prenom,
+                   nom_decideur=nom_dec, secteur=dom, ville=ville, source="instagram", status=status,
+                   instagram_handle=f"{slug}.demo", created_at=ago(20), **extra)
+        pid = _insert(cur, "brands", row)
+        assert pid, nom
+        return dict(id=pid, nom=nom, email=f"contact@{slug}.example", prenom=prenom)
+
+    def mail(p, direction, days, hours=0, body="", subject=None, step=None, seq=None, sentiment=None, status=None,
+             channel="email", reply_to=None, key="brand_id", handled=False):
+        out = direction == "outbound"
+        row = {key: p["id"], "type": channel, "direction": direction, "sequence_id": seq if out else None, "step": step,
+               "subject": subject if channel == "email" else None, "body": body,
+               "status": status or ("sent" if out else "received"), "sentiment": sentiment,
+               "sent_at": ago(days, hours), "created_at": ago(days, hours),
+               "external_id": f"<demo-{len(body)}-{days}-{hours}@fitted.example>" if channel == "email" else None,
+               "to_email": (p.get("email") if out else "equipe@fitted.example") if channel == "email" else None,
+               "from_email": ("equipe@fitted.example" if out else p.get("email")) if channel == "email" else None,
+               "reply_to": reply_to, "handled_at": ago(days, hours) if handled else None}
+        return _insert(cur, "messages", row)
+
+    def act(p, typ, body, days, hours=0, key="brand_id"):
+        _insert(cur, "activities", {key: p["id"], "type": typ, "body": body, "created_at": ago(days, hours)})
+
+    def task(p, title, due, key="brand_id"):
+        _insert(cur, "tasks", {key: p["id"], "title": title, "due_date": due})
+
+    def enrol(p, seq, step, status, nxt=None, key="brand_id"):
+        _insert(cur, "prospect_sequences", {"sequence_id": seq, key: p["id"], "current_step": step, "status": status,
+                                            "next_send_at": nxt})
+
+    first = ("Bonjour {p},\n\nVotre univers {d} colle parfaitement avec les créatrices de notre réseau.\n\nFitted sélectionne "
+             "pour les marques françaises des micro-influenceurs vérifiés (5 000 à 100 000 abonnés). Pour {m}, je peux "
+             "vous proposer trois profils dès cette semaine.\n\nAuriez-vous 15 minutes jeudi ou vendredi ?")
+    relance = "Bonjour {p},\n\nJe me permets de revenir vers vous : voulez-vous que je vous envoie les trois profils, sans engagement ?"
+    subj = "Des créateurs {d} pour {m}"
+
+    def opening(p, d, days, hours=0, step2=None):
+        s = subj.format(d=d, m=p["nom"])
+        mid = mail(p, "outbound", days, hours, first.format(p=p["prenom"], d=d, m=p["nom"]), s, 1, seq_b)
+        if step2 is not None:
+            mid = mail(p, "outbound", step2, 1, relance.format(p=p["prenom"]), "Re: " + s, 2, seq_b, reply_to=mid)
+        return "Re: " + s, mid
+
+    def quote(p, days):
+        return (f"\n\nLe {(today - timedelta(days=days)).strftime('%d/%m/%Y')} à 10:02, Équipe Fitted "
+                f"<equipe@fitted.example> a écrit :\n> Bonjour {p['prenom']},\n>\n> Je me permets de revenir vers vous : "
+                "voulez-vous que je vous envoie les trois profils, sans engagement ?\n")
+
+    # 1. Réponse positive, message cité replié, à traiter
+    p = brand("Grésille Couture", "mode", "Lyon", "Margaux", "Fictif", "replied", montant_estime=4500, commission_pct=20)
+    s, last = opening(p, "mode", 6, 2, step2=2)
+    mail(p, "inbound", 0, 3, "Bonjour,\n\nOui, envoyez-moi les trois profils, ça m'intéresse. Nous lançons une capsule "
+         "printemps en mars, ce serait le bon moment.\n\nMargaux" + quote(p, 2), s, sentiment="positive", reply_to=last)
+    enrol(p, seq_b, 2, "replied")
+    act(p, "status", "Statut : contacté → a répondu", 0, 3)
+    task(p, "Répondre à Grésille Couture", today)
+
+    # 2. « Pas maintenant, recontactez-moi en mars » : séquence arrêtée, tâche et conversation reportées au 1er jour ouvré de mars
+    p = brand("Sorbier Déco", "maison", "Nantes", "Julien", "Fictif", "replied")
+    s, last = opening(p, "maison & déco", 13, 0, step2=9)
+    mail(p, "inbound", 7, 4, "Bonjour,\n\nMerci pour votre relance. Ce n'est pas le bon moment, nos budgets sont bouclés "
+         "pour cette fin d'année. Recontactez-moi en mars, nous préparerons alors la saison d'été.\n\nBien à vous,\nJulien",
+         s, sentiment="neutral", reply_to=last)
+    enrol(p, seq_b, 2, "replied")
+    march = bday(date(today.year + (1 if today.month >= 3 else 0), 3, 1))
+    cur.execute("INSERT INTO conversation_state (brand_id, snoozed_until) VALUES (%s, %s)", [p["id"], at9(march)])
+    task(p, f"Relancer Sorbier Déco : a demandé à être recontacté en mars {march.year}", march)
+    act(p, "sequence", f"Réponse « plus tard » : séquence arrêtée, relance prévue le {march.strftime('%d/%m/%Y')}", 7, 4)
+
+    # 3. Absence : relance reprogrammée le jour ouvré qui suit le retour
+    p = brand("Opalis Bijoux", "bijoux", "Bordeaux", "Sarah", "Fictif", "contacted")
+    s, last = opening(p, "bijoux", 2, 5)
+    back = today + timedelta(days=6)
+    mail(p, "inbound", 2, 4, f"Bonjour,\n\nJe suis absente du bureau jusqu'au {back.strftime('%d/%m/%Y')} inclus, avec un "
+         "accès limité à mes e-mails. Je vous répondrai dès mon retour.\n\nSarah", "Réponse automatique : " + s,
+         sentiment="auto", reply_to=last, handled=True)
+    resume = bday(back + timedelta(days=1))
+    enrol(p, seq_b, 1, "active", at9(resume))
+    act(p, "sequence", f"Réponse automatique (absente jusqu'au {back.strftime('%d/%m')}) : Relance 1 reprogrammée le "
+        f"{resume.strftime('%d/%m/%Y')}", 2, 4)
+
+    # 4. Demande de tarifs : à traiter, la réponse rapide « Tarifs » est mise en avant
+    p = brand("Céramiques Lune", "maison", "Marseille", "Nadia", "Fictif", "replied")
+    s, last = opening(p, "maison & déco", 4, 6)
+    mail(p, "inbound", 0, 20, "Bonjour,\n\nVotre approche m'intéresse. Avant d'aller plus loin : quels sont vos tarifs, "
+         "et comment se passe la rémunération des créatrices ?\n\nMerci,\nNadia", s, sentiment="neutral", reply_to=last)
+    enrol(p, seq_b, 1, "replied")
+    task(p, "Répondre à Céramiques Lune", today)
+
+    # 5. Refus : perdue avec motif, séquence arrêtée
+    p = brand("Bougies Orme", "lifestyle", "Lille", "Thomas", "Fictif", "lost",
+              motif_perte="Travaille déjà avec une agence d'influence")
+    s, last = opening(p, "lifestyle", 10, 0, step2=6)
+    mail(p, "inbound", 5, 2, "Bonjour,\n\nMerci, mais nous travaillons déjà avec une agence d'influence et ne cherchons "
+         "pas d'autre partenaire.\n\nCordialement,\nThomas", s, sentiment="negative", reply_to=last, handled=True)
+    enrol(p, seq_b, 2, "stopped")
+    act(p, "status", "Statut : contacté → perdu (Travaille déjà avec une agence d'influence)", 5, 2)
+
+    # 6. Lead entrant : jamais contactée, elle écrit la première
+    p = brand("Linge Nacre", "mode", "Rennes", "Élise", "Fictif", "discovered")
+    mail(p, "inbound", 0, 5, "Bonjour,\n\nUne amie m'a parlé de Fitted. Nous sommes une petite marque de linge de maison "
+         "et aimerions travailler avec des créatrices. Comment ça marche concrètement ?\n\nÉlise",
+         "Collaboration avec des créatrices", sentiment="neutral")
+    act(p, "system", "Lead entrant : premier message reçu sans prise de contact préalable", 0, 5)
+
+    # 7. Conversation suivie : réponse envoyée dans le même fil, appel noté, WhatsApp, en attente
+    p = brand("Pivoine Beauté", "beaute", "Paris", "Chloé", "Fictif", "meeting", montant_estime=8000, commission_pct=20)
+    s, last = opening(p, "beauté", 9, 3)
+    got = mail(p, "inbound", 5, 6, "Bonjour,\n\nAvec plaisir. Jeudi 11 h me convient.\n\nChloé", s, sentiment="positive",
+               reply_to=last)
+    mail(p, "outbound", 5, 2, "Bonjour Chloé,\n\nParfait, je vous appelle jeudi à 11 h. Je vous envoie d'ici là "
+         "trois profils beauté.\n\nBelle journée", s, reply_to=got)
+    act(p, "call", "Appel de 20 minutes : budget 2 500 € par mois, souhaite 4 créatrices skincare à Paris.", 3, 4)
+    mail(p, "outbound", 2, 1, "Bonjour Chloé, comme convenu voici le récapitulatif de notre appel. Je vous envoie "
+         "la sélection lundi.", channel="whatsapp")
+    enrol(p, seq_b, 1, "replied")
+    task(p, "Envoyer la sélection à Pivoine Beauté", today + timedelta(days=3))
+
+    # 8. Créatrice intéressée par DM Instagram : à traiter, réponse rapide « Lien d'inscription »
+    cur.execute("INSERT INTO creators (instagram_handle, nom, niche, ville, followers, engagement_rate, status, created_at, "
+                "bio, email) VALUES ('clara.atelier.demo', 'Clara Fictif', 'mode', 'Toulouse', 18400, 4.2, 'replied', %s, "
+                "'Créatrice mode · profil fictif de démonstration', 'clara.atelier@mail.example') "
+                "ON CONFLICT DO NOTHING RETURNING id", [ago(15)])
+    row = cur.fetchone()
+    if row:
+        c = dict(id=row["id"], nom="Clara", prenom="Clara")
+        mail(c, "outbound", 3, 2, "Bonjour Clara ! Tes looks de saison sont très bien construits. Fitted propose des "
+             "collaborations rémunérées avec des marques mode françaises, l'inscription est gratuite. Je t'envoie le lien ?",
+             channel="instagram_dm", step=1, seq=seq_c, key="creator_id")
+        mail(c, "inbound", 0, 2, "Coucou ! Oui carrément, envoie-moi le lien, je suis curieuse de voir les marques.",
+             channel="instagram_dm", sentiment="positive", key="creator_id")
+        act(c, "status", "Statut : contacté → a répondu", 0, 2, key="creator_id")

@@ -2,14 +2,14 @@ import csv
 import io
 import re
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from crm import KINDS, get_prospect, log, set_status
+from crm import KINDS, get_prospect, log, mark_manual, phone_e164, set_status
 from db import count, execute, fetchall, fetchone
 
 
@@ -27,9 +27,30 @@ class Email(BaseModel):
     body: str = Field(min_length=1, max_length=10000)
 
 
+class WhatsApp(BaseModel):
+    action: Literal["opened", "sent"]
+    number: Optional[str] = Field(None, max_length=40)
+    text: Optional[str] = Field(None, max_length=4000)
+    task_id: Optional[UUID] = None
+
+
 def clean_domain(value: str) -> str:
     v = re.sub(r"^https?://", "", value.strip().lower())
     return re.sub(r"^www\.", "", v).split("/")[0]
+
+
+def _decideur_to_contact(pid) -> None:
+    """Décideur modifié depuis la fiche : le contact principal suit (créé s'il n'existe pas)."""
+    b = fetchone("SELECT prenom_decideur, nom_decideur, email_decideur FROM brands WHERE id = %s", [str(pid)])
+    nom = " ".join(x for x in (b["prenom_decideur"], b["nom_decideur"]) if x) or None
+    if fetchone("SELECT 1 FROM contacts WHERE brand_id = %s AND principal", [str(pid)]):
+        execute("UPDATE contacts SET nom = %s, email = %s WHERE brand_id = %s AND principal",
+                [nom, b["email_decideur"], str(pid)])
+        execute("DELETE FROM contacts WHERE brand_id = %s AND principal AND nom IS NULL AND email IS NULL "
+                "AND telephone IS NULL AND whatsapp IS NULL AND linkedin IS NULL", [str(pid)])
+    elif nom or b["email_decideur"]:
+        execute("INSERT INTO contacts (brand_id, nom, role, email, source, principal) VALUES (%s, %s, 'Décideur', %s, 'manuel', TRUE)",
+                [str(pid), nom, b["email_decideur"]])
 
 
 def make_router(kind: str) -> APIRouter:
@@ -145,6 +166,12 @@ def make_router(kind: str) -> APIRouter:
             if data.get("followers"):
                 data["followers"] = int(data["followers"])
             data["pays"] = "FR"
+        if data.get("whatsapp"):
+            data["whatsapp"] = phone_e164(data["whatsapp"])
+            if not data["whatsapp"]:
+                raise HTTPException(400, "Numéro WhatsApp illisible")
+            data["whatsapp_source"] = "manuel"
+        data["champs_manuels"] = [f for f in data if f not in ("source", "pays", "whatsapp_source")]
         cols = list(data)
         row = execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING *",
                       list(data.values()))
@@ -175,7 +202,10 @@ def make_router(kind: str) -> APIRouter:
                 FROM prospect_sequences ps JOIN sequences s ON s.id = ps.sequence_id
                 WHERE ps.{col} = %s ORDER BY ps.started_at DESC""", [str(pid)])
         tasks = fetchall(f"SELECT * FROM tasks WHERE {col} = %s AND done_at IS NULL ORDER BY due_date", [str(pid)])
-        return {"prospect": p, "timeline": timeline, "sequences": sequences, "tasks": tasks}
+        from routers.contacts import list_for
+        from routers.suppressions import prospect_exclusion
+        return {"prospect": p, "timeline": timeline, "sequences": sequences, "tasks": tasks,
+                "contacts": list_for(kind, pid), "exclusion": prospect_exclusion(kind, p)}
 
     @router.patch("/{pid}")
     def update(pid: UUID, body: dict):
@@ -186,6 +216,14 @@ def make_router(kind: str) -> APIRouter:
                 data[f] = v.strip() or None
         if data.get("domaine"):
             data["domaine"] = clean_domain(data["domaine"])
+        if data.get("whatsapp"):
+            n = phone_e164(data["whatsapp"])
+            if not n:
+                raise HTTPException(400, "Numéro WhatsApp illisible : écris-le avec l'indicatif, par exemple +33 6 12 34 56 78")
+            data["whatsapp"] = n
+        if "whatsapp" in data and data["whatsapp"] != p.get("whatsapp"):
+            data["whatsapp_source"] = "manuel" if data["whatsapp"] else None
+        data = {f: v for f, v in data.items() if f == "whatsapp_source" or v != p.get(f)}   # seuls les vrais changements
         if kind == "brand" and "nom" in data and not data["nom"]:
             raise HTTPException(400, "Le nom ne peut pas être vide")
         if data:
@@ -196,6 +234,9 @@ def make_router(kind: str) -> APIRouter:
                 if "uq_brands" in str(e):
                     raise HTTPException(409, "Une autre marque utilise déjà cette valeur")
                 raise
+            mark_manual(kind, pid, [f for f in data if f != "whatsapp_source"])   # le robot n'y touchera plus
+            if kind == "brand" and {"prenom_decideur", "nom_decideur", "email_decideur"} & set(data):
+                _decideur_to_contact(pid)
         if body.get("status"):
             set_status(kind, pid, p["status"], body["status"])
         return get_prospect(kind, pid)
@@ -217,6 +258,31 @@ def make_router(kind: str) -> APIRouter:
         get_prospect(kind, pid)
         log(kind, pid, "note", body.body.strip())
         return {"ok": True}
+
+    @router.post("/{pid}/whatsapp")
+    def whatsapp(pid: UUID, body: WhatsApp):
+        """Rien n'est envoyé d'ici : « opened » note que le lien wa.me a été ouvert, « sent » enregistre le message
+        que l'humain a envoyé depuis son téléphone (il compte alors comme un contact)."""
+        p = get_prospect(kind, pid)
+        from routers.suppressions import prospect_exclusion
+        ex = prospect_exclusion(kind, p)
+        if ex:
+            raise HTTPException(409, f"Dans la liste d'exclusion ({ex['reason_label']} : {ex['value']}) : ne pas contacter.")
+        number = phone_e164(body.number) if body.number else None
+        shown = f" au {number}" if number else ""
+        if body.action == "opened":
+            log(kind, pid, "whatsapp", f"WhatsApp ouvert{shown}")
+            return {"ok": True}
+        msg = execute(
+            f"INSERT INTO messages (type, direction, status, {col}, body, sent_at) "
+            "VALUES ('whatsapp', 'outbound', 'sent', %s, %s, NOW()) RETURNING id, status",
+            [str(pid), (body.text or "").strip() or f"Message WhatsApp envoyé{shown}"])
+        if p["status"] in ("discovered", "qualified"):
+            set_status(kind, pid, p["status"], "contacted")
+        if body.task_id:
+            execute(f"UPDATE tasks SET done_at = NOW() WHERE id = %s AND {col} = %s AND done_at IS NULL",
+                    [str(body.task_id), str(pid)])
+        return msg
 
     @router.post("/{pid}/email", status_code=202)
     def send_email(pid: UUID, body: Email):

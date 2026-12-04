@@ -153,3 +153,29 @@ def _stop_sequences(kind: str, v: str) -> int:
 def remove(sid: UUID):
     if not execute("DELETE FROM suppressions WHERE id = %s RETURNING id", [str(sid)]):
         raise HTTPException(404, "Entrée introuvable")
+
+
+REASON_LABELS = {"stop": "a répondu STOP", "refus": "a refusé", "rebond": "adresse en échec définitif",
+                 "suppression": "fiche supprimée", "manuel": "ajout manuel", "parti": "a quitté l'entreprise"}
+
+
+def prospect_exclusion(kind: str, p: dict) -> dict | None:
+    """Première entrée de la liste d'exclusion qui vise cette fiche : ses adresses (et leur domaine), celles de ses
+    contacts, son site et son compte Instagram. Même logique que le robot (worker/outreach/sequences.py, excluded)."""
+    col = "brand_id" if kind == "brand" else "creator_id"
+    emails = [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]
+    emails += [r["email"] for r in fetchall(f"SELECT email FROM contacts WHERE {col} = %s AND email IS NOT NULL", [str(p["id"])])]
+    pairs = []
+    for e in dict.fromkeys(normalize("email", e) for e in emails if e):
+        if e:
+            pairs += [("email", e), ("domain", e.split("@")[1])]
+    if kind == "brand" and normalize("domain", p.get("domaine")):
+        pairs.append(("domain", normalize("domain", p.get("domaine"))))
+    if normalize("instagram", p.get("instagram_handle")):
+        pairs.append(("instagram", normalize("instagram", p.get("instagram_handle"))))
+    pairs = [x for x in dict.fromkeys(pairs) if not (x[0] == "domain" and x[1] in WEBMAIL)]
+    if not pairs:
+        return None
+    row = fetchone("SELECT * FROM suppressions WHERE (kind, value) IN (" + ", ".join(["(%s, %s)"] * len(pairs)) + ") "
+                   "ORDER BY created_at LIMIT 1", [x for pair in pairs for x in pair])
+    return {**row, "reason_label": REASON_LABELS.get(row["reason"], row["reason"])} if row else None

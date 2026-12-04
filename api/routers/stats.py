@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 from crm import PROBA_SQL
 from db import count, fetchall, fetchone
 from routers.messages import TO_HANDLE
+from routers.conversations import count_to_handle
 
 router = APIRouter()
 
@@ -171,10 +172,13 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
         "brands": brands, "creators": creators,
         "email": email_stats(period, params),
         "dms_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'instagram_dm' AND {period}", params),
-        "sent_today": count("SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'sent' AND sent_at::date = CURRENT_DATE"),
+        "whatsapp_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'whatsapp' AND {period}", params),
+        # quota d'envoi du robot : les messages WhatsApp, envoyés à la main, n'en font pas partie
+        "sent_today": count("SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'sent' AND type <> 'whatsapp' "
+                            "AND sent_at::date = CURRENT_DATE"),
         "tasks_due": count("SELECT COUNT(*) FROM tasks WHERE done_at IS NULL AND due_date <= CURRENT_DATE"),
         "unread_positive": count(f"SELECT COUNT(*) FROM messages m WHERE {TO_HANDLE} AND m.sentiment = 'positive'"),
-        "to_handle": count(f"SELECT COUNT(*) FROM messages m WHERE {TO_HANDLE}"),
+        "to_handle": count_to_handle(),     # conversations « À traiter » (badge Messages de la Sidebar)
         "deals": deals(win),
         "matches": count("SELECT COUNT(*) FROM matches"),
         "activity": activity, "by_sequence": by_sequence, "by_domain": by_domain,

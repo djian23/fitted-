@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import keywords as kw
 from database import execute, fetchall, update_creator, upsert_creator
-from textutils import first_email, french_signal, socials
+from textutils import find_whatsapp, first_email, french_signal, phone_e164, socials
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,19 @@ def activity(items: list) -> dict:
 def profile_links(profile: dict) -> list[str]:
     urls = [profile.get("external_url")] + [l.get("url") for l in (profile.get("bio_links") or []) if isinstance(l, dict)]
     return list(dict.fromkeys(u.strip() for u in urls if isinstance(u, str) and u.strip()))[:6]
+
+
+def profile_whatsapp(profile: dict, bio: str = "", links: list | None = None) -> tuple[str | None, str | None]:
+    """(numéro E.164, source) d'un WhatsApp PUBLIÉ par le compte : lien wa.me en bio, mention dans la bio,
+    ou bouton WhatsApp du profil. Jamais vérifié auprès de WhatsApp."""
+    n = find_whatsapp(" ".join(links or []))
+    if n:
+        return n, "lien en bio Instagram"
+    n = find_whatsapp(bio or "")
+    if n:
+        return n, "bio Instagram"
+    n = phone_e164(profile.get("whatsapp_number")) if profile.get("whatsapp_number") else None
+    return (n, "bouton WhatsApp du profil Instagram") if n else (None, None)
 
 
 def known_handles(handles: list[str]) -> set[str]:
@@ -181,6 +194,7 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int, domaine: str | Non
     count, brands = partnerships(items, handle)
     links = profile_links(profile)
     social = socials(bio + " " + " ".join(links))
+    wa, wa_source = profile_whatsapp(profile, bio, links)
     return {
         "instagram_handle": handle,
         "instagram_pk": pk,
@@ -197,6 +211,7 @@ def build_creator(hiker, profile: dict, fmin: int, fmax: int, domaine: str | Non
         "est_business": bool(profile.get("is_business")),
         "est_verifie": bool(profile.get("is_verified")),
         "telephone": profile.get("public_phone_number") or profile.get("contact_phone_number") or None,
+        "whatsapp": wa, "whatsapp_source": wa_source,
         "categorie": category or None,
         "signaux": kw.find_signals(f"{bio} {category}", domaine, "creator") or None,
         "ville": profile.get("city_name") or None,

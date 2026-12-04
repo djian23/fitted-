@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { api, notifyChanged } from '../../api'
 import { Alert, Field, Modal, Section, Seg, SentimentBadge, fmtDate, timeAgo } from '../ui'
 import { Icon, dayLong, dueInfo, inDays, isoDay } from './outils'
+import { WhatsAppTaskLink } from './Identite'
 
 /* ───────── Séquences ───────── */
 const SEQ_STATUS = {
@@ -11,7 +12,7 @@ const SEQ_STATUS = {
   stopped:   { label: 'Arrêtée',   cls: 'bg-white/5 text-tx3' },
   failed:    { label: 'Échec',     cls: 'bg-red/15 text-red' },
 }
-const CANAL = { email: 'Email', instagram_dm: 'DM Instagram' }
+const CANAL = { email: 'Email', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp' }
 
 function SequenceRow({ s }) {
   const [confirm, setConfirm] = useState(false)
@@ -105,6 +106,7 @@ function TaskRow({ t }) {
         <span className={`min-w-0 flex-1 text-sm break-words ${busy ? 'line-through text-tx3' : 'text-tx'}`}>{t.title}</span>
         <span className={`shrink-0 font-mono text-xs tabular-nums ${due.late ? 'text-red font-bold' : due.today ? 'text-amber' : 'text-tx3'}`}>{due.label}</span>
       </label>
+      {t.link && !busy && <div className="pb-2 pl-8"><WhatsAppTaskLink task={t} /></div>}
       {error && <p className="pb-2 text-xs text-red">{error}</p>}
     </li>
   )
@@ -192,6 +194,7 @@ const ACTIVITY = {
   sequence: { icon: 'sequence', label: 'Séquence' },
   match:    { icon: 'match',    label: 'Matching' },
   system:   { icon: 'dot',      label: 'Info' },
+  whatsapp: { icon: 'whatsapp', label: 'WhatsApp' },
 }
 
 function Body({ text }) {
@@ -215,7 +218,7 @@ function Entry({ t, onReply }) {
   const isMsg = t.kind === 'message'
   const inbound = t.direction === 'inbound'
   const st = isMsg ? MSG_STATUS[t.status] : null
-  const channel = t.type === 'instagram_dm' ? 'DM Instagram' : 'Email'
+  const channel = CANAL[t.type] || 'Email'
   const act = ACTIVITY[t.type] || ACTIVITY.system
 
   const tone = !isMsg ? (t.type === 'note' ? 'bg-white/10 text-white' : 'bg-white/5 text-tx3')
@@ -256,7 +259,7 @@ function Entry({ t, onReply }) {
             {t.subject && <p className="text-sm font-bold text-tx break-words">{t.subject}</p>}
             {t.body && <Body text={t.body} />}
             {t.error && <p className="mt-1.5 text-xs text-red break-words">{t.error}</p>}
-            {inbound && onReply && t.type !== 'instagram_dm' && (
+            {inbound && onReply && t.type === 'email' && (
               <button type="button" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0 mt-2.5" onClick={() => onReply(t)}>
                 <Icon name="mail" size={13} />Répondre
               </button>

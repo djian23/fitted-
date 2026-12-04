@@ -331,7 +331,9 @@ function NameButton({ kind, p, className = '' }) {
   )
 }
 
-const SiteLink = ({ domaine }) => <a href={`https://${domaine}`} target="_blank" rel="noreferrer" className="link [overflow-wrap:anywhere]">{domaine}</a>
+const SiteLink = ({ domaine }) => <a href={`https://${domaine}`} target="_blank" rel="noopener noreferrer" className="link font-semibold [overflow-wrap:anywhere]">{domaine}</a>
+const MailLink = ({ email, className = 'block truncate' }) => <a href={`mailto:${email}`} className={`link ${className}`} title={email}>{email}</a>
+const TelLink = ({ tel }) => <a href={`tel:${tel.replace(/[^\d+]/g, '')}`} className="link whitespace-nowrap tabular-nums">{tel}</a>
 const InstaLink = ({ handle, className = '[overflow-wrap:anywhere]' }) => <a href={`https://instagram.com/${handle}`} target="_blank" rel="noreferrer" className={`link ${className}`} title={`@${handle}`}>@{handle}</a>
 
 function InSequence() {
@@ -466,9 +468,8 @@ function BrandRow({ p, client }) {
     <>
       <td className={`${TD} min-w-[180px] max-w-[280px]`}>
         <NameButton kind="brand" p={p} />
-        <div className={SUB}>
-          {p.domaine && <SiteLink domaine={p.domaine} />}{p.domaine && p.ville && <Dot />}{p.ville}
-        </div>
+        {p.domaine && <div className="mt-0.5 text-[13px] leading-snug"><SiteLink domaine={p.domaine} /></div>}
+        {p.ville && <div className={SUB}>{p.ville}</div>}
         {p.instagram_handle && (
           <div className={`mt-1 text-xs ${COL.x1[1]}`}>
             <InstaLink handle={p.instagram_handle} />
@@ -485,9 +486,9 @@ function BrandRow({ p, client }) {
         {p.categorie && <div className={`${SUB} !mt-1`}>{p.categorie}</div>}
       </td>
       <td className={`${TD} max-w-[190px] min-[1360px]:max-w-[230px]`}>
-        <div className="truncate text-tx" title={email || undefined}>{email || <NoEmail />}</div>
+        <div className="truncate text-tx">{email ? <MailLink email={email} /> : <NoEmail />}</div>
         {(who || p.telephone) && (
-          <div className={SUB}>{who}{who && p.telephone && <Dot />}{p.telephone && <span className="whitespace-nowrap tabular-nums">{p.telephone}</span>}</div>
+          <div className={SUB}>{who}{who && p.telephone && <Dot />}{p.telephone && <TelLink tel={p.telephone} />}</div>
         )}
       </td>
       <td className={`${TD} ${COL.x1[0]}`}>
@@ -525,7 +526,7 @@ function CreatorRow({ p, client }) {
       <td className={`${TD} min-w-[165px] xl:min-w-[200px] max-w-[280px]`}>
         <CreatorHandle p={p} />
         <div className={SUB}>{p.nom}{p.nom && p.ville && <Dot />}{p.ville}</div>
-        <div className={`mt-1 truncate text-xs ${COL.x1[1]}`} title={p.email || undefined}>{p.email || <NoEmail />}</div>
+        <div className={`mt-1 truncate text-xs ${COL.x1[1]}`}>{p.email ? <MailLink email={p.email} /> : <NoEmail />}</div>
         <div className={`${SUB} ${COL.x2[1]}`}>
           {count > 0 ? <>{count} partenariat{count > 1 ? 's' : ''}{partners(p) && ` : ${partners(p)}`}</> : 'Aucun partenariat repéré'}
         </div>
@@ -541,7 +542,7 @@ function CreatorRow({ p, client }) {
         {p.source_tag && <div className={`${SUB} !mt-1 font-mono [overflow-wrap:anywhere]`} title="Hashtag d’origine">{p.source_tag}</div>}
       </td>
       <td className={`${TD} ${COL.x1[0]} max-w-[190px] min-[1680px]:max-w-[240px]`}>
-        <div className="truncate text-tx" title={p.email || undefined}>{p.email || <NoEmail />}</div>
+        <div className="truncate text-tx">{p.email ? <MailLink email={p.email} /> : <NoEmail />}</div>
       </td>
       <td className={`${TD} ${COL.x2[0]} max-w-[190px]`}>
         {count > 0 ? (
@@ -682,7 +683,7 @@ function Card({ kind, p, client, selection }) {
           </div>
           <p className="mt-0.5 text-[13px] text-tx3">
             {brand
-              ? <>{p.domaine && <SiteLink domaine={p.domaine} />}{p.domaine && p.ville && <Dot />}{p.ville}</>
+              ? <>{p.domaine && <span className="text-[14px]"><SiteLink domaine={p.domaine} /></span>}{p.domaine && p.ville && <Dot />}{p.ville}</>
               : <>{p.nom}{p.nom && p.ville && <Dot />}{p.ville}</>}
           </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -702,13 +703,13 @@ function Card({ kind, p, client, selection }) {
       )}
 
       <dl className="mt-3 space-y-1.5 border-t border-white/8 pt-3 text-[13px]">
-        <Info label="Email">{email ? <span className="text-tx">{email}</span> : <NoEmail />}</Info>
+        <Info label="Email">{email ? <MailLink email={email} className="[overflow-wrap:anywhere]" /> : <NoEmail />}</Info>
         {brand ? (
           <>
             {(who || p.telephone) && (
               <Info label="Contact">
                 {who}{who && p.telephone && <Dot />}
-                {p.telephone && <a href={`tel:${p.telephone.replace(/\s/g, '')}`} className="link whitespace-nowrap tabular-nums">{p.telephone}</a>}
+                {p.telephone && <TelLink tel={p.telephone} />}
               </Info>
             )}
             {p.instagram_handle && (
