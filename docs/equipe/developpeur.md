@@ -636,3 +636,61 @@ def cf_decode(h): k = int(h[:2], 16); return "".join(chr(int(h[i:i+2], 16) ^ k) 
 - Empreintes de stack : https://github.com/enthec/webappanalyzer
 - Common Crawl, index en Parquet : https://commoncrawl.org/blog/index-to-warc-files-and-urls-in-columnar-format et https://github.com/commoncrawl/cc-index-table
 - Tarifs Outscraper : https://outscraper.com/pricing/
+
+---
+
+## Revue de la vague 2 (correctifs faits à partir de ce rapport)
+
+Périmètre relu : `mailer.py`, les fonctions d'envoi de `sequences.py`, `replies.py`, `textutils.py`, `enrichment/website.py`, `enrichment/profiles.py`, `instagram_dm.py`, `api/routers/suppressions.py` et le contrôle avant envoi, `keywords.py`, `sources/*.py`, `searches.py`. Également lu, sans modification : `enrichment/ai.py` et `scheduler.py`. Le travail de la vague est globalement solide : erreurs Gmail triées, pauses `mail_health` et `dm_health` levées à échéance, liste d'exclusion vérifiée à l'inscription et juste avant chaque envoi, SQL paramétré partout (les f-strings ne concatènent que des noms internes), hook SSRF appliqué à chaque redirection.
+
+### Bugs trouvés et corrigés (un test chacun, dans `tests/test_review.py`)
+
+| # | Gravité | Fichier | Bug | Correctif |
+|---|---|---|---|---|
+| R1 | **Critique** | `outreach/sequences.py` (`_send_emails`) | Une exception qui n'est pas une `MailError` remontait jusqu'à APScheduler sans repousser la ligne. Exemple : `compose()` lève `UnicodeEncodeError` pour `andré@marque.fr` et `ValueError` pour un retour à la ligne dans le nom. La ligne restait en tête de `pending()` et **bloquait toute la file à chaque passage**, comme B1. | `except Exception` par ligne. L'essai est compté (`_fail`, 3 au plus, espacés d'un jour) et on passe à la suivante. Arrêt du passage après 3 erreurs inattendues d'affilée (bug de notre côté). |
+| R2 | **Critique** | `outreach/sequences.py` (`send_queued`) | Même chose pour un email écrit à la main : une adresse mal formée bloquait la boîte d'envoi (job toutes les 15 s, toujours le même message en tête). | `except Exception` par message, qui passe en `failed` avec l'erreur. Les suivants partent. |
+| R3 | **Haute** | `outreach/sequences.py` (`_send_emails`, `_send_dms`, `process_sequences`) | **Double envoi possible.** `pending()` lit la file sans réservation. Or le job manuel « Envois et relances » (`_tick`) et le cron `send_sequences` ont des identifiants différents (`max_instances=1` ne les sépare pas), et Railway peut faire tourner deux workers pendant un déploiement. Les deux passages envoyaient le même email ou le même DM. | Réservation atomique de chaque ligne juste avant l'envoi (`_claim` : `UPDATE … WHERE next_send_at <= NOW() RETURNING id`, valable 10 min), libérée si la boîte se met en pause (`_release`). Plus un verrou de processus autour de `process_sequences`, qui évite aussi de dépasser le plafond du jour. |
+| R4 | **Haute** | `outreach/mailer.py` (`GoogleMailer.fetch_inbound`) | Un 429 en cours de lecture (60 unités par lecture `raw`, jusqu'à 500 lectures après un redémarrage) faisait perdre tout ce qui avait déjà été lu. Ces messages étaient pourtant déjà marqués « vus » : **réponses jamais traitées jusqu'au redémarrage suivant**, et le scénario se répétait. Un message supprimé (404) bloquait aussi la lecture à chaque passage. | Au plus 80 lectures `raw` par passage (le reste attend le passage suivant, 10 min plus tard). En cas de quota ou de panne, on rend ce qui a déjà été lu. Un 404 est marqué « vu » et ignoré. |
+| R5 | Moyenne | `outreach/mailer.py` (`SmtpMailer.fetch_inbound`) | Même perte qu'en R4 sur une coupure IMAP en cours de lecture. | On rend ce qui a déjà été lu. |
+| R6 | Basse | `sources/brands.py` (`from_registre`) | Sur un 429, la page était sautée et le curseur passait à la suivante : ces entreprises n'étaient plus jamais lues avant le retour au début de la liste. | On réessaie la même page une fois, sinon on reprendra à cette page au prochain passage. |
+
+Suite complète : 130 tests au vert, dont les 9 de `test_review.py`.
+
+### Risques restants (du plus grave au moins grave)
+
+1. **Données personnelles envoyées à l'IA** (`enrichment/ai.py`, pas dans mon périmètre d'édition). La fiche d'un créateur part vers des modèles `:free` d'OpenRouter avec `nom`, `instagram_handle`, `ville` et `bio` (300 caractères, **non nettoyée**). Une bio contient souvent un email ou un téléphone, ce qui contredit la docstring (« jamais d'email, de téléphone »). Or les fournisseurs gratuits peuvent journaliser ou entraîner sur les prompts. À faire : retirer emails, téléphones et URL de la bio avant envoi (`EMAIL_RE`, `\+?\d[\d .-]{8,}`), envoyer le pseudo plutôt que le nom, et activer le filtre ZDR d'OpenRouter ou n'utiliser que des modèles sans journalisation.
+2. **Double envoi sur échec ambigu.** Un délai dépassé sur `POST /messages/send` devient `TransientError`, la ligne est repoussée de 30 min et renvoyée, alors que Gmail a pu accepter le premier envoi. Même risque si `save_message` échoue juste après un envoi réussi (maintenant compté comme un essai : renvoi le lendemain au lieu de 15 min plus tard). Parade peu coûteuse : avant de renvoyer une étape déjà tentée (`last_error` non vide), chercher `rfc822msgid:<Message-ID>` dans la boîte (5 unités). Cela suppose de générer le `Message-ID` une seule fois par étape.
+3. **`send_queued` sans réservation entre processus.** Deux workers pendant un déploiement Railway peuvent envoyer deux fois un email écrit à la main. Le job est déjà protégé dans un même processus (`max_instances=1`). Parade : un statut `sending` avec expiration, ce qui touche le dashboard et `api/`, donc hors périmètre ; ou un recouvrement de déploiement à 0 dans Railway.
+4. **Deux implémentations de la liste d'exclusion** (`keywords.suppressed` et `add_suppression` d'un côté, `database.find_suppression` et `add_suppression` de l'autre), avec des normalisations différentes. `database` vérifie aussi le domaine principal d'un sous-domaine, `keywords` passe par `web_domain`. Pas de faille constatée aujourd'hui, mais elles divergeront. Il faudrait garder une seule implémentation, dans `database.py`.
+5. B19 : l'enrichissement planifié et celui qui suit une recherche peuvent analyser les mêmes marques en parallèle (appels Hiker payés deux fois, au plus 20 par passage).
+6. `website.py` : TOCTOU de rebinding DNS (l'IP vérifiée n'est pas celle à laquelle httpx se connecte), et `r.text` lit tout le corps avant la coupure `MAX_BYTES`. Le risque est faible, les réponses ne sont jamais renvoyées à l'utilisateur.
+7. Points mineurs :
+   - les clients `Hiker` créés dans `profiles.py` et `searches.py` ne sont jamais fermés ;
+   - le curseur Google Maps arrondit à 20 et perd des résultats quand `per_query` vaut 10 ;
+   - Registre : quand le plafond est atteint au milieu d'une page, la fin de la page est sautée. Je ne l'ai pas corrigé, car relire la page bloquerait le curseur : les fiches déjà connues comptent comme « trouvées ». Il faudrait un curseur `page:position` ;
+   - IMAP : pas de `logout()` en cas d'erreur.
+
+### État de la liste B1 à B20
+
+| Bug | État |
+|---|---|
+| B1 file bloquée sur erreur Gmail | Corrigé (erreurs triées). Une variante subsistait (exceptions hors `MailError`) : corrigée ici (R1, R2). |
+| B2 STOP de notre pied pris pour un refus | Corrigé (`strip_own`, `clean_reply`, cas mixtes en « à vérifier »). |
+| B3 sous-domaines d'hébergeurs fusionnés | Corrigé (`SHARED_HOSTS`). |
+| B4 fiches du registre sans domaine ni email | **Ouvert** : aucune résolution du domaine à partir du nom et du SIREN. |
+| B5 cache `instagram_checked` partagé | Partiel : verdicts filtrés selon le contexte (`BRAND_ONLY_VERDICTS`, `hors_taille`), pas de colonne `purpose`. |
+| B6 réponses aux DM non lues, erreurs de compte imputées au prospect | Corrigé (`thread_has_reply`, `pause_dms`, `DMAccountError`). Double DM : corrigé ici (R3). |
+| B7 rebonds hors plafond | Corrigé. |
+| B8 rebonds non triés | Corrigé (4.x journalisé seulement, 5.7 met en pause, rebond définitif ajouté à la liste d'exclusion). |
+| B9 extraction d'emails sans décodage | Corrigé (cfemail, `%XX`, `\u00XX`, entités, adresses hors domaine filtrées). |
+| B10 lecture Gmail limitée à la boîte de réception | Corrigé (pagination, archivés inclus, marqué « vu » après traitement). Perte sur quota : corrigée ici (R4, R5). |
+| B11 pas de liste d'exclusion globale | Corrigé (table `suppressions`, page dédiée, vérification avant chaque envoi). |
+| B12 photographe cité comme partenaire | Partiel : `sponsor_tags` d'abord. |
+| B13 francophones étrangers pris pour des Français | Corrigé à l'exclusion (`_foreign`). `pays='FR'` reste déduit du signal. |
+| B14 Meta Ad Library sans pagination | Corrigé (`after`). |
+| B15 SSRF par redirection | Corrigé (hook à chaque saut). Reste le TOCTOU DNS. |
+| B16 `enriched_at` posé même en échec | Corrigé (réessais, `MAX_SITE_TRIES=4`). |
+| B17 jeton Google à 7 jours en mode Testing | **Ouvert** : configuration Google, pas du code. |
+| B18 en-têtes `Date` et `List-Unsubscribe` | Corrigé. |
+| B19 enrichissement en double | **Ouvert**. |
+| B20 client httpx jamais fermé | Corrigé (`run_brand_search`). Restent les clients Hiker. |

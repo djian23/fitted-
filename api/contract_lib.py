@@ -235,28 +235,28 @@ def invite_mail(contract: dict, signer: dict, url: str, reminder: bool = False) 
     subject = ("Rappel : " if reminder else "") + f"document à signer : {contract['titre']}"
     body = (f"Bonjour {signer['nom']},\n\n"
             + ("Petit rappel : " if reminder else "")
-            + f"Fitted t'invite à lire et signer électroniquement le document « {contract['titre']} ».\n\n"
+            + f"Fitted vous invite à lire et à signer électroniquement le document « {contract['titre']} ».\n\n"
             f"Pour le lire et le signer : {url}\n\n"
-            "Ce lien est personnel, ne le transfère pas. Au moment de signer, un code à usage unique sera envoyé "
-            f"à cette adresse pour vérifier qu'il s'agit bien de toi.\n"
+            "Ce lien est personnel, merci de ne pas le transférer. Au moment de signer, un code à usage unique sera envoyé "
+            f"à cette adresse pour vérifier qu'il s'agit bien de vous.\n"
             f"Le lien est valable jusqu'au {fmt_dt(contract['expires_at'])[:10]}.\n\n"
             "L'équipe Fitted")
     return subject, body
 
 
 def otp_mail(contract: dict, signer: dict, code: str) -> tuple[str, str]:
-    return ("Ton code de signature Fitted",
-            f"Bonjour {signer['nom']},\n\nVoici ton code pour signer « {contract['titre']} » : {code}\n\n"
-            f"Il est valable {OTP_TTL} minutes et ne sert qu'une fois. Si tu n'as pas demandé ce code, ignore cet "
-            "email et préviens l'équipe Fitted.\n\nL'équipe Fitted")
+    return ("Votre code de signature Fitted",
+            f"Bonjour {signer['nom']},\n\nVoici votre code pour signer « {contract['titre']} » : {code}\n\n"
+            f"Il est valable {OTP_TTL} minutes et ne sert qu'une fois. Si vous n'avez pas demandé ce code, ignorez cet "
+            "email et prévenez l'équipe Fitted.\n\nL'équipe Fitted")
 
 
 def completed_mail(contract: dict, signer: dict, url: str) -> tuple[str, str]:
     return (f"Document signé : {contract['titre']}",
             f"Bonjour {signer['nom']},\n\nToutes les parties ont signé « {contract['titre']} ».\n\n"
-            f"Tu peux consulter et enregistrer le document signé, avec son certificat de signature : {url}\n\n"
+            f"Vous pouvez consulter et enregistrer le document signé, avec son certificat de signature : {url}\n\n"
             f"Empreinte SHA-256 du document : {contract['sha256']}\n"
-            "Ce lien reste valable un an. Pense à enregistrer le document (bouton « Enregistrer en PDF »).\n\n"
+            "Ce lien reste valable un an. Pensez à enregistrer le document (bouton « Enregistrer en PDF »).\n\n"
             "L'équipe Fitted")
 
 
@@ -277,20 +277,20 @@ def otp_hash(signer_id, code: str) -> str:
 def check_signature_input(nom: str, signature: str, consent: bool) -> tuple[str, str]:
     nom = re.sub(r"\s+", " ", nom or "").strip()
     if len(nom) < 2 or len(nom) > 120:
-        raise HTTPException(400, "Écris ton nom et ton prénom.")
+        raise HTTPException(400, "Écrivez votre prénom et votre nom.")
     if not consent:
-        raise HTTPException(400, "Coche la case de consentement pour signer.")
+        raise HTTPException(400, "Cochez la case de consentement pour signer.")
     prefix = "data:image/png;base64,"
     if not signature or not signature.startswith(prefix):
-        raise HTTPException(400, "Dessine ta signature dans le cadre.")
+        raise HTTPException(400, "Dessinez votre signature dans le cadre.")
     if len(signature) > SIGNATURE_MAX:
-        raise HTTPException(413, "Signature trop lourde : efface-la et recommence avec un tracé plus simple.")
+        raise HTTPException(413, "Signature trop lourde : effacez-la et recommencez avec un tracé plus simple.")
     try:
         raw = base64.b64decode(signature[len(prefix):], validate=True)
     except (binascii.Error, ValueError):
-        raise HTTPException(400, "Signature illisible : efface-la et recommence.")
+        raise HTTPException(400, "Signature illisible : effacez-la et recommencez.")
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw) < 60:
-        raise HTTPException(400, "Signature illisible : efface-la et recommence.")
+        raise HTTPException(400, "Signature illisible : effacez-la et recommencez.")
     return nom, signature
 
 

@@ -31,6 +31,18 @@ CREATOR_FIELDS = ["instagram_handle", "nom", "niche", "bio", "followers", "engag
                   "categorie", "marques_partenaires", "hashtags", "posts_par_semaine", "part_reels", "est_business"]
 
 EMOJI = re.compile("[\U0001F000-\U0001FFFF☀-➿️]")
+# Une bio contient souvent un email, un numéro ou un lien : on les retire avant d'envoyer la fiche à l'IA.
+PRIVATE = [
+    re.compile(r"[\w.+-]+\s*(?:@|\(at\)|\[at\]|\s+at\s+)\s*[\w-]+(?:\s*(?:\.|\(dot\)|\[dot\])\s*[\w-]+)+", re.I),
+    re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+\.(?:fr|com|net|org|io|co|shop|store|be|ch|eu|me|link|ee|bio)(?:/\S*)?\b", re.I),
+    re.compile(r"(?:\+|00)\d[\d .-]{7,}\d|\b0\d(?:[ .-]?\d{2}){4}\b"),
+]
+
+
+def scrub(text: str) -> str:
+    for rx in PRIVATE:
+        text = rx.sub("[retiré]", text)
+    return text
 
 
 def _card(kind: str, p: dict) -> dict:
@@ -41,9 +53,9 @@ def _card(kind: str, p: dict) -> dict:
         if v in (None, "", [], False):
             continue
         if f == "bio" and isinstance(v, str):
-            v = v[:300]
+            v = scrub(v)[:300]
         if f == "description" and isinstance(v, str):
-            v = v[:400]
+            v = scrub(v)[:400]
         card[f] = float(v) if hasattr(v, "as_integer_ratio") and not isinstance(v, (int, bool)) else v
     return card
 

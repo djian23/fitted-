@@ -94,11 +94,11 @@ const SignaturePad = forwardRef(function SignaturePad({ onChange, height = 180 }
         <canvas
           ref={canvas} style={{ height, touchAction: 'none' }} className="block w-full cursor-crosshair"
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={up}
-          aria-label="Zone de signature : dessine ta signature au doigt ou à la souris" role="img"
+          aria-label="Zone de signature : dessinez votre signature au doigt ou à la souris" role="img"
         />
         <div className="pointer-events-none absolute left-5 right-5 bottom-9 border-b border-dashed border-[#14183C]/25" />
         {empty && (
-          <p className="pointer-events-none absolute inset-x-0 bottom-3 text-center text-xs text-[#5B5F6B]">Signe ici, au doigt ou à la souris</p>
+          <p className="pointer-events-none absolute inset-x-0 bottom-3 text-center text-xs text-[#5B5F6B]">Signez ici, au doigt ou à la souris</p>
         )}
       </div>
       <div className="flex justify-end">

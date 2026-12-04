@@ -61,8 +61,8 @@ export default function Sign() {
       <footer className="max-w-3xl w-full mx-auto px-4 sm:px-6 pb-8 pt-2 space-y-2">
         <p className="text-xs text-tx3 leading-relaxed">
           Signature électronique simple au sens du règlement eIDAS et des articles 1366 et 1367 du Code civil.
-          Pour constituer la preuve de ta signature, Fitted enregistre la date et l’heure, ton adresse IP, ton navigateur,
-          le nom saisi, ta signature et l’empreinte du document.
+          Pour constituer la preuve de votre signature, Fitted enregistre la date et l’heure, votre adresse IP, votre navigateur,
+          le nom saisi, votre signature et l’empreinte du document.
         </p>
         <a href="https://fitted.fr" target="_blank" rel="noreferrer" className="font-mono text-[11px] text-tx3 hover:text-tx2">fitted.fr</a>
       </footer>
@@ -123,7 +123,7 @@ function ReadStep({ data, onNext, onDecline }) {
         <p className="label">Document à signer</p>
         <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-tight break-words">{c.titre}</h1>
         <p className="text-sm text-tx2">
-          Bonjour {data.signer.nom}, lis le document jusqu’au bout avant de le signer en tant que <b className="text-white">{data.signer.role_label}</b>.
+          Bonjour {data.signer.nom}, lisez le document jusqu’au bout avant de le signer en tant que <b className="text-white">{data.signer.role_label}</b>.
         </p>
         <Parties parties={data.parties} />
       </div>
@@ -143,7 +143,7 @@ function ReadStep({ data, onNext, onDecline }) {
         <p className="text-xs text-tx3 font-mono">
           Envoyé le {fmtDateTime(c.sent_at)} · à signer avant le {fmtDateTime(c.expires_at)}
         </p>
-        {!end && <p className="text-sm text-tx2">Fais défiler le document jusqu’en bas pour continuer.</p>}
+        {!end && <p className="text-sm text-tx2">Faites défiler le document jusqu’en bas pour continuer.</p>}
         <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
           <button type="button" className="text-sm text-tx3 hover:text-red underline underline-offset-2 min-h-[44px] sm:text-left" onClick={onDecline}>
             Refuser de signer
@@ -190,9 +190,9 @@ function CodeStep({ token, data, code, setCode, onBack, onNext, onLocked }) {
   return (
     <section className="card p-5 sm:p-7 space-y-5">
       <div className="space-y-1.5">
-        <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">Vérifie ton adresse email</h2>
+        <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">Vérifiez votre adresse email</h2>
         <p className="text-sm text-tx2">
-          On t’envoie un code à 6 chiffres à <b className="text-white font-mono break-all">{data.signer.email}</b>. Il est valable 10 minutes.
+          Nous vous envoyons un code à 6 chiffres à <b className="text-white font-mono break-all">{data.signer.email}</b>. Il est valable 10 minutes.
         </p>
       </div>
 
@@ -214,7 +214,7 @@ function CodeStep({ token, data, code, setCode, onBack, onNext, onLocked }) {
             />
           </label>
           <p id="code-help" className="text-xs text-tx3">
-            Rien reçu ? Regarde dans les courriers indésirables, ou demande un nouveau code
+            Rien reçu ? Regardez dans les courriers indésirables, ou demandez un nouveau code
             {typeof sent.sends_left === 'number' ? ` (encore ${Math.max(0, sent.sends_left)} possible${sent.sends_left > 1 ? 's' : ''} pendant 10 minutes)` : ''}.
           </p>
           <div className="flex flex-col sm:flex-row gap-2">
@@ -241,7 +241,7 @@ function SignStep({ token, data, code, onBack, onDone, onCodeError, onLocked }) 
   const [busy, setBusy]       = useState(false)
   const [error, setError]     = useState('')
 
-  const missing = [nom.trim().length < 2 && 'ton nom', !drawn && 'ta signature', !consent && 'la case de consentement'].filter(Boolean)
+  const missing = [nom.trim().length < 2 && 'votre nom', !drawn && 'votre signature', !consent && 'la case de consentement'].filter(Boolean)
 
   async function submit() {
     setBusy(true); setError('')
@@ -259,15 +259,15 @@ function SignStep({ token, data, code, onBack, onDone, onCodeError, onLocked }) 
   return (
     <section className="card p-5 sm:p-7 space-y-5">
       <div className="space-y-1.5">
-        <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">Signe le document</h2>
+        <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">Signez le document</h2>
         <p className="text-sm text-tx2 break-words">{data.contract.titre}</p>
       </div>
       <label className="block space-y-1.5">
-        <span className="label">Ton nom et prénom</span>
+        <span className="label">Votre prénom et nom</span>
         <input className="input" value={nom} onChange={e => setNom(e.target.value)} autoComplete="name" maxLength={120} />
       </label>
       <div className="space-y-1.5">
-        <span className="label block">Ta signature</span>
+        <span className="label block">Votre signature</span>
         <SignaturePad ref={pad} onChange={setDrawn} />
       </div>
       <label className="flex items-start gap-3 rounded-[14px] border border-white/10 bg-s2 p-3.5 cursor-pointer">
@@ -300,11 +300,11 @@ function Outcome({ token, data, justSigned, onDecline }) {
 
   const s = data.state
   if (s === 'cancelled') return <StateCard tone="muted" icon="x" title="Document annulé" text="Fitted a annulé ce document : il n’y a plus rien à signer. Pour toute question, réponds à l’email reçu." />
-  if (s === 'expired') return <StateCard tone="muted" icon="clock" title="Délai dépassé" text="Le délai pour signer ce document est dépassé. Demande à l’équipe Fitted de t’envoyer un nouveau document." />
-  if (s === 'declined') return <StateCard tone="muted" icon="x" title="Document refusé" text="Ce document a été refusé. L’équipe Fitted a été prévenue et reviendra vers toi si besoin." />
+  if (s === 'expired') return <StateCard tone="muted" icon="clock" title="Délai dépassé" text="Le délai pour signer ce document est dépassé. Demandez à l’équipe Fitted de vous envoyer un nouveau document." />
+  if (s === 'declined') return <StateCard tone="muted" icon="x" title="Document refusé" text="Ce document a été refusé. L’équipe Fitted a été prévenue et reviendra vers vous si besoin." />
   if (s === 'locked') {
     return <StateCard tone="error" icon="lock" title="Signature bloquée"
-      text="Trop de codes incorrects : par sécurité, la signature est bloquée. Demande à l’équipe Fitted de t’envoyer un nouveau lien."
+      text="Trop de codes incorrects : par sécurité, la signature est bloquée. Demandez à l’équipe Fitted de vous envoyer un nouveau lien."
       action={<button type="button" className="text-sm text-tx3 hover:text-red underline underline-offset-2 min-h-[44px]" onClick={onDecline}>Refuser de signer</button>} />
   }
 
@@ -316,12 +316,12 @@ function Outcome({ token, data, justSigned, onDecline }) {
         <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-green/15 text-green"><Check size={28} /></span>
         <div className="space-y-1.5">
           <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">
-            {completed ? (justSigned ? 'C’est signé, merci.' : 'Document signé') : 'Ta signature est enregistrée'}
+            {completed ? (justSigned ? 'C’est signé, merci.' : 'Document signé') : 'Votre signature est enregistrée'}
           </h1>
           <p className="text-sm text-tx2 max-w-md mx-auto">
             {completed
-              ? 'Toutes les parties ont signé. Garde une copie du document : il contient le certificat de signature.'
-              : `Il manque encore ${left} signature${left > 1 ? 's' : ''}. Tu recevras le document final par email dès que tout le monde aura signé.`}
+              ? 'Toutes les parties ont signé. Gardez une copie du document : il contient le certificat de signature.'
+              : `Il manque encore ${left} signature${left > 1 ? 's' : ''}. Vous recevrez le document final par email dès que tout le monde aura signé.`}
           </p>
         </div>
         <div className="flex justify-center"><Parties parties={data.parties} /></div>
@@ -337,7 +337,7 @@ function Outcome({ token, data, justSigned, onDecline }) {
             </button>
           </div>
         )}
-        {completed && <p className="text-xs text-tx3">Dans le document, « Enregistrer en PDF » te permet d’en garder une copie en PDF.</p>}
+        {completed && <p className="text-xs text-tx3">Dans le document, « Enregistrer en PDF » vous permet d’en garder une copie en PDF.</p>}
         {error && <Alert tone="error">{error}</Alert>}
       </div>
       {data.contract.html && (
@@ -373,7 +373,7 @@ function DeclineModal({ token, onClose, onDone }) {
         {busy ? 'Envoi…' : 'Refuser le document'}
       </button>
     </>}>
-      <p className="text-sm text-tx2">Le document ne pourra plus être signé. Dis en quelques mots pourquoi, l’équipe Fitted sera prévenue.</p>
+      <p className="text-sm text-tx2">Le document ne pourra plus être signé. Dites en quelques mots pourquoi, l’équipe Fitted sera prévenue.</p>
       <label className="block space-y-1.5">
         <span className="label">Motif</span>
         <textarea className="input h-28 resize-y" value={motif} maxLength={1000} onChange={e => setMotif(e.target.value)}

@@ -17,7 +17,7 @@ from db import cursor, is_demo
 router = APIRouter(prefix="/api/sign", tags=["sign"])
 
 LOCKED = ("Trop de codes incorrects : par sécurité, la signature est bloquée. "
-          "Demande à l'équipe Fitted de t'envoyer un nouveau lien.")
+          "Demandez à l'équipe Fitted de vous envoyer un nouveau lien.")
 
 
 class Code(BaseModel):
@@ -91,7 +91,7 @@ def _check_code(cur, c: dict, s: dict, code: str, ip: str, ua: str) -> tuple[int
     de la transaction, pour que le compteur soit bien enregistré."""
     code = re.sub(r"\D", "", code or "")
     if not s["otp_hash"] or not s["otp_expires"] or s["otp_expires"] < cl.now():
-        return 400, "Ce code a expiré. Demande un nouveau code."
+        return 400, "Ce code a expiré. Demandez un nouveau code."
     if len(code) != 6 or not secrets.compare_digest(cl.otp_hash(s["id"], code), s["otp_hash"]):
         cur.execute("UPDATE contract_signers SET otp_attempts = otp_attempts + 1, "
                     "locked_at = CASE WHEN otp_attempts + 1 >= %s THEN clock_timestamp() ELSE locked_at END "
@@ -103,7 +103,7 @@ def _check_code(cur, c: dict, s: dict, code: str, ip: str, ua: str) -> tuple[int
             return 423, LOCKED
         cl.event(cur, c["id"], "otp_failed", f"Essai {n} sur {cl.OTP_MAX_FAILS}", s["id"], ip, ua)
         left = cl.OTP_MAX_FAILS - n
-        return 400, f"Code incorrect. Il te reste {left} essai{'s' if left > 1 else ''}."
+        return 400, f"Code incorrect. Il vous reste {left} essai{'s' if left > 1 else ''}."
     if not s["otp_verified_at"]:
         cur.execute("UPDATE contract_signers SET otp_verified_at = clock_timestamp() WHERE id = %s", [str(s["id"])])
         cl.event(cur, c["id"], "otp_verified", f"{cl.ROLE_FR[s['role']]} · adresse {cl.mask_email(s['email'])} vérifiée",
@@ -164,7 +164,7 @@ def send_code(token: str, request: Request):
             window_at, sent = cl.now(), 0
         if sent >= cl.OTP_MAX_SENDS:
             wait = max(1, int((window_at + timedelta(minutes=cl.OTP_WINDOW) - cl.now()).total_seconds() // 60) + 1)
-            raise HTTPException(429, f"Tu as déjà demandé {cl.OTP_MAX_SENDS} codes. Réessaie dans {wait} minute{'s' if wait > 1 else ''}.")
+            raise HTTPException(429, f"Vous avez déjà demandé {cl.OTP_MAX_SENDS} codes. Réessayez dans {wait} minute{'s' if wait > 1 else ''}.")
         code = f"{secrets.randbelow(10**6):06d}"
         cur.execute("UPDATE contract_signers SET otp_hash = %s, otp_expires = NOW() + %s, otp_verified_at = NULL, "
                     "otp_sent_count = %s, otp_window_at = %s WHERE id = %s",
@@ -221,7 +221,7 @@ def decline(token: str, body: Decline, request: Request):
     ip, ua = cl.client_ip(request), cl.user_agent(request)
     motif = re.sub(r"\s+", " ", body.motif or "").strip()
     if len(motif) < 3:
-        raise HTTPException(400, "Explique en quelques mots pourquoi tu refuses.")
+        raise HTTPException(400, "Expliquez en quelques mots pourquoi vous refusez.")
     with cursor() as cur:
         c, s, via_doc = _load(cur, token, lock=True)
         if via_doc:
