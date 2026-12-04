@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { api } from '../api'
+import DealsKpis from '../components/Deals'
 import { Link } from 'react-router-dom'
 import { ExportButton, Filters, KindSeg, ProspectRows, useProspectList } from '../components/ProspectList'
 import { Alert, Kpi, Page, PageHeader, fmtInt } from '../components/ui'
@@ -9,6 +11,8 @@ export default function Clients() {
   const [error, setError] = useState('')
   const brand = kind === 'brand'
   const total = (k) => (facets[k] ? fmtInt(facets[k].total) : '…')
+  const [deals, setDeals] = useState(null)
+  useEffect(() => { api.stats(30).then(s => setDeals(s.deals)).catch(() => {}) }, [])
 
   return (
     <Page width="max-w-[1600px]">
@@ -23,6 +27,8 @@ export default function Clients() {
         <Kpi label="Marques clientes" value={total('brand')} sub="statut « Signé »" />
         <Kpi label="Créateurs inscrits" value={total('creator')} sub="statut « Inscrit »" />
       </div>
+
+      {brand && <DealsKpis deals={deals} />}
 
       <KindSeg list={list} />
       <Filters list={list} simple />

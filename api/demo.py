@@ -305,6 +305,10 @@ def seed(cur):
             accroche_ia=HOOKS_B[i % 3].format(nom=nom, dom=LABEL[dom], ville=VILLES[i % 7]) if i % 4 != 3 else None,
             analysed_at=ago(1) if i % 4 != 3 else None,
             search_id=searches[0] if i % 3 == 0 else (searches[2] if i % 3 == 1 else None),
+            montant_estime=[2400, 4500, 8000, 12000][i % 4] if st in ("replied", "meeting", "signed") else None,
+            commission_pct=20 if st in ("replied", "meeting", "signed") else None,
+            signature_prevue=date.today() + timedelta(days=10 + i) if st in ("replied", "meeting") else None,
+            motif_perte="Budget influence déjà engagé cette année" if st == "lost" else None,
             enriched_at=ago(2) if site else None, created_at=ago(i % 16, i))), nom=nom, st=st))
 
     cst = ["discovered"] * 6 + ["qualified"] * 8 + ["contacted"] * 6 + ["replied"] * 3 + ["registered"] * 2 + ["lost"]

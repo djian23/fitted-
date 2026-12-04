@@ -442,3 +442,15 @@ ALTER TABLE brands
 ALTER TABLE creators
   ADD COLUMN IF NOT EXISTS source_keyword TEXT,
   ADD COLUMN IF NOT EXISTS exclusion      TEXT;
+
+-- ── Réponses à traiter et affaires ────────────────────────────────────────────
+-- Une réponse positive ou neutre reste « à traiter » tant qu'on n'a pas répondu ou cliqué « Traité ».
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ;
+-- Affaire en cours avec une marque : montant de la campagne, commission Fitted, probabilité, date visée.
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS montant_estime   INTEGER,        -- € HT, budget de la campagne
+  ADD COLUMN IF NOT EXISTS commission_pct   NUMERIC(4,1),   -- part Fitted, en %
+  ADD COLUMN IF NOT EXISTS probabilite      INTEGER,        -- 0-100 ; vide = selon l'étape
+  ADD COLUMN IF NOT EXISTS signature_prevue DATE,
+  ADD COLUMN IF NOT EXISTS motif_perte      TEXT;
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS motif_perte TEXT;

@@ -97,6 +97,7 @@ export const api = {
   // Messages
   messages:      (params) => req(`/api/messages?${qs(params)}`),
   setSentiment:  (id, sentiment) => patch(`/api/messages/${id}`, { sentiment }),
+  setHandled:    (id, handled) => patch(`/api/messages/${id}`, { handled }),
 
   // Relances
   tasks:      (done = false) => req(`/api/tasks?done=${done}`),

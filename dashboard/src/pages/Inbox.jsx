@@ -9,12 +9,15 @@ const PER_PAGE = 20
 
 const VIEWS = [['inbound', 'Réponses reçues'], ['outbound', 'Envoyés'], ['all', 'Tous']]
 const TONES = [
-  ['', 'Toutes'], ['positive', 'Positives', 'bg-green'], ['negative', 'Négatives', 'bg-red'],
+  ['', 'Toutes'], ['to_handle', 'À traiter', 'bg-blue'], ['positive', 'Positives', 'bg-green'], ['negative', 'Négatives', 'bg-red'],
   ['neutral', 'Neutres'], ['auto', 'Automatiques'], ['bounce', 'Rejets', 'bg-amber'],
 ]
 const CHANNELS = { email: 'Email', instagram_dm: 'DM Instagram' }
 
 // État d'un envoi
+// « À traiter » n'est pas un classement : c'est un filtre (positives et neutres sans suite).
+const toneQuery = (t) => (t === 'to_handle' ? { to_handle: true } : { sentiment: t })
+
 const SEND_STATE = {
   queued:  { label: 'En file d’attente', cls: 'bg-blue/15 text-blue-t' },
   sent:    { label: 'Envoyé',            cls: 'bg-white/8 text-tx2' },
@@ -35,7 +38,7 @@ export default function Inbox() {
   const [params, setParams] = useSearchParams()
   const view    = VIEWS.some(([v]) => v === params.get('view')) ? params.get('view') : 'inbound'
   const channel = CHANNELS[params.get('channel')] ? params.get('channel') : ''
-  const tone    = view === 'inbound' && SENTIMENT[params.get('tone')] ? params.get('tone') : ''
+  const tone    = view === 'inbound' && (SENTIMENT[params.get('tone')] || params.get('tone') === 'to_handle') ? params.get('tone') : ''
   const page    = Math.max(1, parseInt(params.get('page'), 10) || 1)
 
   const [messages, setMessages] = useState(null)   // null = premier chargement
@@ -62,7 +65,7 @@ export default function Inbox() {
   const load = useCallback(() => {
     const request = ++lastRequest.current
     setLoading(true)
-    api.messages({ direction: view === 'all' ? '' : view, type: channel, sentiment: tone, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
+    api.messages({ direction: view === 'all' ? '' : view, type: channel, ...toneQuery(tone), limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
       .then(d => {
         if (request !== lastRequest.current) return
         setMessages(d.data); setTotal(d.total); setError('')
@@ -73,7 +76,7 @@ export default function Inbox() {
 
   // Nombre de réponses par ton (sert aussi de mini-statistiques de retours)
   const loadCounts = useCallback(() => {
-    Promise.all(TONES.map(([t]) => api.messages({ direction: 'inbound', type: channel, sentiment: t, limit: 1 }).then(d => [t, d.total])))
+    Promise.all(TONES.map(([t]) => api.messages({ direction: 'inbound', type: channel, ...toneQuery(t), limit: 1 }).then(d => [t, d.total])))
       .then(rows => setCounts(Object.fromEntries(rows)))
       .catch(() => {})
   }, [channel])
@@ -105,6 +108,16 @@ export default function Inbox() {
   }
 
   // La liste ne contient pas l'adresse du prospect : on la lit dans sa fiche avant d'ouvrir la fenêtre.
+  async function setHandled(m, handled) {
+    try {
+      await api.setHandled(m.id, handled)
+      setFlash({ tone: 'success', text: handled ? `${whoOf(m).name} : réponse marquée comme traitée.` : `${whoOf(m).name} : réponse remise à traiter.` })
+      notifyChanged()
+    } catch (e) {
+      setFlash({ tone: 'error', text: `Impossible de mettre à jour : ${e.message}` })
+    }
+  }
+
   async function reply(m) {
     const { kind, id, name } = whoOf(m)
     setReplyBusy(m.id); setFlash(null)
@@ -183,7 +196,7 @@ export default function Inbox() {
       ) : (
         <ul className={`space-y-3 transition-opacity ${loading ? 'opacity-60' : ''}`}>
           {messages.map(m => (
-            <MessageCard key={m.id} m={m} onClassify={classify} onReply={reply} replyBusy={replyBusy === m.id} />
+            <MessageCard key={m.id} m={m} onClassify={classify} onReply={reply} onHandled={setHandled} replyBusy={replyBusy === m.id} />
           ))}
         </ul>
       )}
@@ -203,7 +216,7 @@ export default function Inbox() {
   )
 }
 
-function MessageCard({ m, onClassify, onReply, replyBusy }) {
+function MessageCard({ m, onClassify, onReply, onHandled, replyBusy }) {
   const { open } = useProspect()
   const [expanded, setExpanded] = useState(false)
   const { kind, id, name } = whoOf(m)
@@ -234,6 +247,7 @@ function MessageCard({ m, onClassify, onReply, replyBusy }) {
           ) : <span className="text-base font-bold text-tx2">{name}</span>}
           {kind && <span className="chip !py-0.5">{kind === 'brand' ? 'Marque' : 'Créateur'}</span>}
           {inbound ? <SentimentBadge sentiment={m.sentiment} /> : state && <span className={`badge ${state.cls}`}>{state.label}</span>}
+          {inbound && m.to_handle && <span className="badge bg-blue/15 text-blue-t">À traiter</span>}
         </div>
 
         <p className="mt-1.5 flex items-center justify-between gap-3 font-mono text-xs text-tx3">
@@ -279,11 +293,19 @@ function MessageCard({ m, onClassify, onReply, replyBusy }) {
                 })}
               </div>
             </div>
-            {m.type === 'email' && kind && (
-              <button type="button" className={`${positive ? 'btn-blue' : 'btn-ghost'} sm:self-end`} onClick={() => onReply(m)} disabled={replyBusy}>
-                {replyBusy ? <Spinner /> : <ReplyIcon />} Répondre
-              </button>
-            )}
+            <div className="flex gap-2 sm:self-end">
+              {(m.to_handle || m.handled_at) && (
+                <button type="button" className="btn-ghost flex-1 sm:flex-none" onClick={() => onHandled(m, !m.handled_at)}
+                  title={m.handled_at ? 'Remettre cette réponse dans « À traiter »' : 'Retire la réponse de « À traiter » sans répondre'}>
+                  {m.handled_at ? 'Remettre à traiter' : 'Traité'}
+                </button>
+              )}
+              {m.type === 'email' && kind && (
+                <button type="button" className={`${positive ? 'btn-blue' : 'btn-ghost'} flex-1 sm:flex-none`} onClick={() => onReply(m)} disabled={replyBusy}>
+                  {replyBusy ? <Spinner /> : <ReplyIcon />} Répondre
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

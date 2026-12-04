@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { api, notifyChanged } from '../../api'
 import { SOURCE_LABELS, domainLabel } from '../../lib/domains'
 import DomainOptions from '../DomainOptions'
@@ -67,6 +67,13 @@ function Phone({ value }) {
 function brandGroups(p) {
   const decideur = [p.prenom_decideur, p.nom_decideur].filter(Boolean).join(' ')
   return [
+    ['Affaire', [
+      ['Montant estimé', p.montant_estime, v => `${fmtInt(v)} € HT`],
+      ['Commission Fitted', p.commission_pct, v => `${Number(v).toLocaleString('fr-FR')} %${has(p.montant_estime) ? ` · ${fmtInt(Math.round(p.montant_estime * v / 100))} €` : ''}`],
+      ['Probabilité', p.probabilite, v => `${v} %`],
+      ['Signature visée', p.signature_prevue, v => fmtDate(v)],
+      ['Motif de perte', p.motif_perte],
+    ]],
     ['Contact', [
       ['Site web', p.domaine, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
       ['Email de contact', p.email_contact, v => <Mail value={v} />],
@@ -120,6 +127,7 @@ function brandGroups(p) {
 
 function creatorGroups(p) {
   return [
+    ['Suivi', [['Motif de perte', p.motif_perte]]],
     ['Contact', [
       ['Instagram', p.instagram_handle, v => <ExtLink href={instaUrl(v)}>@{v}</ExtLink>],
       ['Email', p.email, v => <Mail value={v} />],
@@ -199,7 +207,7 @@ export function AiInsight({ kind, p }) {
 
 export function Infos({ kind, p, onEdit }) {
   const groups = kind === 'brand' ? brandGroups(p) : creatorGroups(p)
-  const missing = groups.flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note').map(([label]) => label))
+  const missing = groups.filter(([title]) => title !== 'Affaire' && title !== 'Suivi').flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note').map(([label]) => label))
   return (
     <Section title="Coordonnées et infos" right={
       <button className="btn-ghost btn-sm" onClick={onEdit}><Icon name="pencil" size={13} />Modifier</button>
@@ -249,6 +257,11 @@ const FIELDS = {
     { key: 'ville', label: 'Ville' },
     { key: 'categorie', label: 'Catégorie' },
     { key: 'adresse', label: 'Adresse', wide: true },
+    { key: 'montant_estime', label: 'Montant estimé (€ HT)', type: 'number', placeholder: '5000', section: 'Affaire' },
+    { key: 'commission_pct', label: 'Commission Fitted (%)', type: 'number', placeholder: '20', max: 100 },
+    { key: 'probabilite', label: 'Probabilité de signer (%)', type: 'number', placeholder: 'Selon l’étape', max: 100 },
+    { key: 'signature_prevue', label: 'Signature visée', type: 'date' },
+    { key: 'motif_perte', label: 'Motif de perte', placeholder: 'Ex. : budget déjà engagé, pas le bon moment…', wide: true },
   ],
   creator: [
     { key: 'nom', label: 'Nom' },
@@ -259,6 +272,7 @@ const FIELDS = {
     { key: 'tiktok_handle', label: 'TikTok', placeholder: '@compte' },
     { key: 'ville', label: 'Ville' },
     { key: 'followers', label: 'Abonnés', type: 'number' },
+    { key: 'motif_perte', label: 'Motif de perte', placeholder: 'Ex. : ne fait pas de collaborations rémunérées', wide: true },
   ],
 }
 
@@ -284,7 +298,9 @@ export function EditForm({ kind, p, onClose }) {
       if (f.type === 'number') {
         if (v && !/^\d+$/.test(v)) throw new Error(`${f.label} : écris un nombre entier, sans espace.`)
         v = v ? Number(v) : null
+        if (f.max != null && v > f.max) throw new Error(`${f.label} : ${f.max} au maximum.`)
       }
+      if (f.type === 'date') v = v || null
       const before = p[f.key] ?? (f.type === 'number' ? null : '')
       if (v !== before) out[f.key] = v
     }
@@ -317,8 +333,9 @@ export function EditForm({ kind, p, onClose }) {
     <Section title="Modifier la fiche">
       <form onSubmit={submit} className="space-y-4" noValidate>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {fields.map(f => (
-            <Field key={f.key} label={f.label} className={f.wide ? 'sm:col-span-2' : ''}>
+          {fields.map(f => (<Fragment key={f.key}>
+            {f.section && <p className="sm:col-span-2 pt-2 text-[13px] font-bold text-tx2">{f.section}</p>}
+            <Field label={f.label} className={f.wide ? 'sm:col-span-2' : ''}>
               {f.type === 'domain' ? (
                 <select className="select" value={form[f.key]} onChange={e => set(f.key, e.target.value)}>
                   <option value="">Non renseigné</option>
@@ -327,13 +344,13 @@ export function EditForm({ kind, p, onClose }) {
               ) : (
                 <input
                   className="input" value={form[f.key]} onChange={e => set(f.key, e.target.value)} placeholder={f.placeholder}
-                  type={f.type === 'email' ? 'email' : f.type === 'tel' ? 'tel' : 'text'}
+                  type={f.type === 'email' ? 'email' : f.type === 'tel' ? 'tel' : f.type === 'date' ? 'date' : 'text'}
                   inputMode={f.type === 'number' ? 'numeric' : f.mode}
                   autoCapitalize={f.type === 'email' || f.mode === 'url' || f.key === 'instagram_handle' ? 'none' : undefined}
                 />
               )}
             </Field>
-          ))}
+          </Fragment>))}
           <Field label="Ajouter une note" hint="Facultatif. Elle s’ajoute à l’historique de la fiche." className="sm:col-span-2">
             <textarea className="input h-20 resize-y" maxLength={4000} value={note} onChange={e => setNote(e.target.value)} placeholder="Ex. : rencontrée au salon, rappeler en janvier…" />
           </Field>

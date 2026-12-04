@@ -16,7 +16,7 @@ const GROUPS = [
     { to: '/matching',  label: 'Matching',       icon: 'link' },
   ]],
   ['Échanges', [
-    { to: '/inbox',     label: 'Messages',       icon: 'inbox', badge: 'unread_positive' },
+    { to: '/inbox',     label: 'Messages',       icon: 'inbox', badge: 'to_handle' },
     { to: '/sequences', label: 'Séquences',      icon: 'list' },
   ]],
   ['Configuration', [

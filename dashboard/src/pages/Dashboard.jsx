@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
+import DealsKpis from '../components/Deals'
 import FunnelChart from '../components/FunnelChart'
 import ActivityChart from '../components/charts/ActivityChart'
 import SourcesChart from '../components/charts/SourcesChart'
@@ -90,8 +91,8 @@ function Today({ stats, limit }) {
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <Tile to="/tasks" label="Relances à faire" value={fmtInt(stats.tasks_due)} tone={stats.tasks_due ? 'amber' : undefined}
             sub={stats.tasks_due ? 'Pour aujourd’hui ou en retard' : 'Rien en attente'} />
-      <Tile to="/inbox" label="Réponses positives à traiter" value={fmtInt(stats.unread_positive)} tone={stats.unread_positive ? 'green' : undefined}
-            sub="Reçues ces 7 derniers jours" />
+      <Tile to="/inbox?tone=to_handle" label="Réponses à traiter" value={fmtInt(stats.to_handle ?? stats.unread_positive)} tone={stats.to_handle ? 'green' : undefined}
+            sub={stats.unread_positive ? `Dont ${fmtInt(stats.unread_positive)} positive${stats.unread_positive > 1 ? 's' : ''}, sans suite` : 'Positives et neutres sans suite'} />
       <Tile label="Emails envoyés aujourd’hui" tone={full ? 'amber' : undefined}
             value={<>{fmtInt(sent)}{limit != null && <span className="text-base font-bold text-tx3"> / {fmtInt(limit)}</span>}</>}
             sub={limit == null ? null : full ? 'Limite du jour atteinte' : `Limite : ${fmtInt(limit)} par jour`}>
@@ -513,6 +514,13 @@ export default function Dashboard() {
         <h2 className="label">Aujourd’hui</h2>
         <Block source={stats} what="les chiffres du jour" skeleton="h-[108px]">
           {s => <Today stats={s} limit={mail?.daily_limit} />}
+        </Block>
+      </section>
+
+      <section aria-label="Affaires" className="space-y-3">
+        <h2 className="label">Affaires avec les marques</h2>
+        <Block source={stats} what="les affaires" skeleton="h-[108px]">
+          {s => <DealsKpis deals={s.deals} />}
         </Block>
       </section>
 
