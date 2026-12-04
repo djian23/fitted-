@@ -33,6 +33,16 @@ export function KeyFigures({ kind, p, timeline }) {
         { label: 'Score', value: `${p.score ?? 0}/100`, tone: p.score >= 70 ? 'blue' : undefined,
           sub: has(p.score_ia) ? `Avis IA : ${p.score_ia}/100` : null },
       ]
+    : !p.instagram_handle && p.tiktok_handle ? [   // créateur TikTok seul : ses chiffres TikTok
+        { label: 'Score', value: `${p.score ?? 0}/100`, tone: p.score >= 70 ? 'blue' : undefined,
+          sub: has(p.score_ia) ? `Avis IA : ${p.score_ia}/100` : null },
+        { label: 'Abonnés TikTok', value: fmtNum(p.tiktok_followers) },
+        { label: 'Engagement TikTok', value: fmtPct(p.tiktok_engagement), tone: Number(p.tiktok_engagement) >= 8 ? 'green' : undefined,
+          sub: 'par vue, médiane' },
+        { label: 'Vues moyennes', value: fmtNum(p.tiktok_avg_views) },
+        has(p.tiktok_posts_semaine) && { label: 'Vidéos', value: `${Number(p.tiktok_posts_semaine).toLocaleString('fr-FR')} / sem.`,
+          sub: has(p.tiktok_last_post_at) ? `Dernière ${timeAgo(p.tiktok_last_post_at)}` : null },
+      ]
     : [
         { label: 'Score', value: `${p.score ?? 0}/100`, tone: p.score >= 70 ? 'blue' : undefined,
           sub: has(p.score_ia) ? `Avis IA : ${p.score_ia}/100` : null },
@@ -167,7 +177,7 @@ function creatorGroups(p) {
       ['Ville', p.ville],
       ['Pays', p.pays, v => country(v)],
     ]],
-    ['Audience', [
+    ['Audience Instagram', [
       ['Abonnés', p.followers, v => <span className="tabular-nums">{fmtInt(v)}</span>],
       ['Abonnements', p.following, v => <span className="tabular-nums">{fmtInt(v)}</span>],
       ['Publications', p.media_count, v => <span className="tabular-nums">{fmtInt(v)}</span>],
@@ -197,6 +207,7 @@ function creatorGroups(p) {
       )],
     ]],
     ['Suivi', [
+      ['Trouvé par', p.source === 'tiktok' ? 'Recherche TikTok' : null],
       ['Hashtag d’origine', p.source_tag],
       ['Ajouté le', p.created_at, v => fmtDate(v)],
       ['Dernière mise à jour', p.last_scraped_at, v => fmtDate(v)],
@@ -245,7 +256,7 @@ export function Infos({ kind, p, onEdit }) {
           return (
             <div key={title}>
               <h3 className="text-[13px] font-bold text-tx2 mb-1">{title}</h3>
-              <dl className={title === 'Audience' ? 'grid grid-cols-2 gap-x-4 sm:block' : ''}>
+              <dl className={title.startsWith('Audience') ? 'grid grid-cols-2 gap-x-4 sm:block' : ''}>
                 {filled.map(([label, value, render]) => (
                   <div key={label} className="py-2 border-b border-white/5 last:border-0 sm:grid sm:grid-cols-[168px_minmax(0,1fr)] sm:gap-3">
                     <dt className="label !text-[11px] sm:pt-[3px]">{label}</dt>
@@ -396,7 +407,7 @@ export function EditForm({ kind, p, onClose }) {
           </Field>
         </div>
         {kind === 'creator' && (
-          <p className="text-xs text-tx3">Le compte Instagram et les autres chiffres (engagement, vues…) viennent d’Instagram : ils ne se modifient pas ici.</p>
+          <p className="text-xs text-tx3">Le compte Instagram et les chiffres (engagement, vues…) viennent d’Instagram et de TikTok : ils ne se modifient pas ici.</p>
         )}
         {error && <Alert tone="error">{error}</Alert>}
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">

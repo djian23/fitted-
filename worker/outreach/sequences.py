@@ -8,7 +8,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from config import DEFAULT_DAILY_EMAILS, MAX_DMS_PER_DAY
-from database import execute, fetchall, fetchone, log_activity, save_message
+from database import creator_label, execute, fetchall, fetchone, log_activity, save_message
 from domains import DOMAINS
 from outreach.mailer import MailError, compose, get_mailer, load_config
 from textutils import render
@@ -139,26 +139,38 @@ def accroche(kind: str, p: dict, label: str) -> str:
     for pattern, phrase in CREATOR_SIGNALS:
         if any(re.search(pattern, s) for s in signaux):
             return phrase
+    # Créateur TikTok sans compte Instagram connu : ses chiffres et sa plateforme sont ceux de TikTok
+    tiktok_only = not (p.get("instagram_handle") or "").strip() and bool((p.get("tiktok_handle") or "").strip())
     engagement = _num(p.get("engagement_rate"))
-    if engagement >= 3:
+    if engagement >= 3 and not tiktok_only:
         taux = f"{math.floor(engagement * 10 + 0.5) / 10:.1f}".replace(".", ",")
         return f"J'ai remarqué que ta communauté réagit beaucoup à tes publications, avec {taux} % d'engagement"
-    rythme = _num(p.get("posts_par_semaine"))
+    tt_engagement = _num(p.get("tiktok_engagement"))   # médiane (j'aime + commentaires + partages) / vues
+    if tt_engagement >= 5:
+        taux = f"{math.floor(tt_engagement * 10 + 0.5) / 10:.1f}".replace(".", ",")
+        return f"J'ai remarqué que tes vidéos TikTok font beaucoup réagir, avec {taux} % d'engagement sur tes dernières vidéos"
+    rythme = _num(p.get("tiktok_posts_semaine" if tiktok_only else "posts_par_semaine"))
     if rythme >= 2:
         n = math.floor(rythme + 0.5)
         return "J'ai vu que tu publies presque tous les jours" if n >= 7 else f"J'ai vu que tu publies environ {n} fois par semaine"
-    if _num(p.get("part_reels")) >= 60:
+    if _num(p.get("part_reels")) >= 60 and not tiktok_only:
         return "J'ai vu que la plupart de tes dernières publications sont des Reels"
     for tag in p.get("hashtags") or []:
         tag = str(tag or "").strip().lstrip("#").lower()
         if re.fullmatch(r"[^\W]{4,30}", tag) and _fold(tag) not in GENERIC_TAGS:
             return f"J'ai découvert tes publications autour de #{tag}"
-    contenu = " ".join(f"J'ai découvert ton contenu {(label or '').lower()} sur Instagram".split())
+    contenu = " ".join(f"J'ai découvert ton contenu {(label or '').lower()} sur {'TikTok' if tiktok_only else 'Instagram'}".split())
     ville = (p.get("ville") or "").strip()
     return f"{contenu}, et j'ai vu que tu es à {ville}" if ville else contenu
 
 
 from outreach.form_links import FormLink, redact as redact_form_links, redact_message  # noqa: E402  {lien_formulaire}
+
+
+def _creator_handle(p: dict) -> str:
+    """Compte principal d'un créateur dans un message : Instagram, sinon TikTok."""
+    h = (p.get("instagram_handle") or p.get("tiktok_handle") or "").strip().lstrip("@")
+    return f"@{h}" if h else ""
 
 
 def variables(kind: str, p: dict) -> dict:
@@ -174,8 +186,8 @@ def variables(kind: str, p: dict) -> dict:
     first = ((p.get("nom") or "").split() or [""])[0]
     prenom = first.title() if first.isalpha() and 2 <= len(first) <= 15 else ""
     return {"prenom": prenom, "nom": p.get("nom"), "marque": "", "domaine": label.lower(), "accroche": hook,
-            "ville": p.get("ville"), "site": p.get("website"), "handle": f"@{p['instagram_handle']}",
-            "abonnes": f"{p['followers']:,}".replace(",", " ") if p.get("followers") else "",
+            "ville": p.get("ville"), "site": p.get("website"), "handle": _creator_handle(p),
+            "abonnes": _int_fr(p.get("followers") or p.get("tiktok_followers") or 0) if (p.get("followers") or p.get("tiktok_followers")) else "",
             "lien_formulaire": FormLink(kind, p)}
 
 
@@ -228,7 +240,8 @@ def auto_enroll() -> int:
                    else "split_part(lower(p.email), '@', 2)")
         channel += (" AND NOT EXISTS (SELECT 1 FROM suppressions z WHERE (z.kind = 'email' AND z.value IN (" + emails + ")) "
                     "OR (z.kind = 'domain' AND z.value IN (" + domains + ")) "
-                    "OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle)))")
+                    "OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle))"
+                    + ("" if brand else " OR (z.kind = 'tiktok' AND z.value = lower(p.tiktok_handle))") + ")")
         cond, params = "", [seq["id"], seq["auto_score_min"]]
         if seq.get("auto_domaine"):
             cond, params = f"AND p.{dom} = %s", params + [seq["auto_domaine"]]
@@ -251,7 +264,8 @@ import threading  # noqa: E402
 from database import prospect_suppression, suppress_prospect  # noqa: E402
 from outreach import instagram_dm as igdm  # noqa: E402
 from outreach.mailer import (AuthError, BlockedError, QuotaError, RecipientError,  # noqa: E402
-                             TransientError, mail_paused, set_mail_health)
+                             TransientError, mail_paused, set_mail_health, using_account)
+from outreach import accounts as mail_accounts  # noqa: E402
 
 MAX_QUEUED_TRIES = 5
 _queued_retry: dict = {}         # message en file → pas de nouvel essai avant cette heure (après une panne réseau)
@@ -334,7 +348,8 @@ def send_step_email(mailer, cfg: dict, ps: dict, kind: str, p: dict, step: dict,
     to_name = " ".join(x for x in (v.get("prenom"), v.get("nom") if kind == "brand" else None) if x) or p.get("nom") or ""
     msg = compose(cfg, to, to_name, subject, body, reply_to_id=(previous or {}).get("external_id"), unsubscribe=True)
     record = {"type": "email", "direction": "outbound", col: p["id"], "sequence_id": ps["sequence_id"], "step": idx + 1,
-              "subject": subject, "body": redact_form_links(body), "to_email": to, "from_email": cfg["email"]}
+              "subject": subject, "body": redact_form_links(body), "to_email": to, "from_email": cfg["email"],
+              **({"mail_account_id": cfg["account_id"]} if cfg.get("account_id") else {})}
     try:
         result = mailer.send(msg, thread_ref=(previous or {}).get("thread_ref") if cfg["mode"] == "google" else None)
     except RecipientError as e:          # trace dans la fiche : on voit quelle adresse a été refusée et pourquoi
@@ -357,20 +372,28 @@ def _release(ps: dict):
     execute("UPDATE prospect_sequences SET next_send_at = NOW() WHERE id = %s AND status = 'active'", [ps["id"]])
 
 
-def pending(canal: str, limit: int) -> list[dict]:
+def pending(canal: str, limit: int, cfg: dict | None = None) -> list[dict]:
+    """Inscriptions à envoyer. cfg d'une boîte (mail_accounts) : seulement les séquences qui partent de cette boîte
+    (la boîte par défaut prend aussi celles sans boîte, ou dont la boîte est déconnectée)."""
+    account, params = "", []
+    if cfg and cfg.get("account_id"):
+        account = ("AND (s.mail_account_id = %s OR (%s AND (s.mail_account_id IS NULL OR s.mail_account_id NOT IN "
+                   "(SELECT id FROM mail_accounts WHERE active AND disconnected_at IS NULL AND secret IS NOT NULL))))")
+        params = [cfg["account_id"], bool(cfg.get("is_default"))]
     return fetchall(
-        """SELECT ps.*, row_to_json(s) AS seq, row_to_json(b) AS brand, row_to_json(c) AS creator
+        f"""SELECT ps.*, row_to_json(s) AS seq, row_to_json(b) AS brand, row_to_json(c) AS creator
            FROM prospect_sequences ps
            JOIN sequences s ON s.id = ps.sequence_id AND s.active AND s.canal = %s
            LEFT JOIN brands b ON b.id = ps.brand_id LEFT JOIN creators c ON c.id = ps.creator_id
-           WHERE ps.status = 'active' AND ps.next_send_at <= NOW()
-           ORDER BY ps.next_send_at LIMIT %s""", [canal, limit])
+           WHERE ps.status = 'active' AND ps.next_send_at <= NOW() {account}
+           ORDER BY ps.next_send_at LIMIT %s""", [canal, *params, limit])
 
 
 def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
     """Un passage d'envoi. Chaque erreur est triée : seul un problème du destinataire pénalise le prospect."""
     sent, refused, unexpected, own = 0, 0, 0, mailer is None
-    rows = pending("email", room + 10)           # quelques lignes de plus : une fiche écartée ne consomme pas d'envoi
+    # quelques lignes de plus : une fiche écartée ne consomme pas d'envoi ; une boîte de mail_accounts : ses séquences
+    rows = pending("email", room + 10, cfg) if cfg.get("account_id") else pending("email", room + 10)
     try:
         for i, ps in enumerate(rows):
             if sent >= room:
@@ -458,7 +481,7 @@ def _dm_replied(ps: dict, p: dict, checker) -> bool:
     execute("UPDATE prospect_sequences SET status = 'replied' WHERE id = %s", [ps["id"]])
     execute("UPDATE creators SET status = 'replied' WHERE id = %s AND status IN ('discovered', 'qualified', 'contacted')",
             [p["id"]])
-    title = f"Répondre à @{p['instagram_handle']} (DM Instagram)"
+    title = f"Répondre à {creator_label(p)} (DM Instagram)"
     if not fetchone("SELECT 1 FROM tasks WHERE creator_id = %s AND done_at IS NULL AND title = %s", [p["id"], title]):
         execute("INSERT INTO tasks (creator_id, title) VALUES (%s, %s)", [p["id"], title])
     log_activity("creator", p["id"], "status", "Réponse reçue en DM Instagram, relances arrêtées")
@@ -509,7 +532,7 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
             continue
         except Exception as e:
             _fail(ps, f"Instagram : {e}")
-            logger.error(f"DM @{p['instagram_handle']} : {e}")
+            logger.error(f"DM {creator_label(p)} : {e}")
             break
         save_message({"type": "instagram_dm", "direction": "outbound", "status": "sent", "creator_id": p["id"],
                       "sequence_id": ps["sequence_id"], "step": idx + 1, "body": redact_form_links(text),
@@ -538,9 +561,18 @@ def _process_sequences(max_emails, max_dms, pause, mailer, cfg, dm_sender, dm_re
     sent = {"email": 0, "instagram_dm": 0}
     from outreach.whatsapp import whatsapp_steps     # étapes WhatsApp : une tâche avec le lien, rien n'est envoyé
     whatsapp_steps()
-    cfg = cfg or load_config()
+    configs = [] if cfg else mail_accounts.active_configs()
+    cfg = cfg or (None if configs else load_config())
 
-    # Emails
+    # Emails : une passe par boîte connectée (sa pause, sa limite du jour, ses séquences)
+    for acct in configs:
+        with using_account(acct):
+            paused = mail_paused()
+            room = min(max_emails, int(acct.get("daily_limit") or DEFAULT_DAILY_EMAILS) - mail_accounts.sent_today(acct["email"]))
+            if paused:
+                logger.warning(f"Envois d'emails en pause ({acct['email']}) : {paused}")
+            elif room > 0:
+                sent["email"] += _send_emails(acct, room, mailer, pause)
     if cfg:
         paused = mail_paused()
         room = min(max_emails, int(cfg.get("daily_limit") or DEFAULT_DAILY_EMAILS) - sent_today("email"))
@@ -572,7 +604,30 @@ def send_queued(mailer=None, cfg=None) -> int:
     rows = [m for m in rows if _queued_retry.get(m["id"], now) <= now][:10]
     if not rows:
         return 0
-    cfg = cfg or load_config()
+    configs = [] if cfg else mail_accounts.active_configs()
+    if not configs:
+        return _send_queued_rows(rows, cfg or load_config(), mailer)
+    # Plusieurs boîtes : chaque message part de la sienne (celle qui a reçu ou envoyé le fil), sinon de la boîte par défaut
+    by_id = {c["account_id"]: c for c in configs}
+    default = next((c for c in configs if c["is_default"]), configs[0])
+    groups: dict = {}
+    for m in rows:
+        acct = by_id.get(str(m.get("mail_account_id") or "")) or default
+        groups.setdefault(acct["account_id"], (acct, []))[1].append(m)
+    done = 0
+    for acct, group in groups.values():
+        with using_account(acct):
+            done += _send_queued_rows(group, acct, mailer)
+    return done
+
+
+def _log_msg(kind: str, pid, body: str):
+    if pid:                                              # réponse à un inconnu depuis la boîte mail : pas de fiche
+        log_activity(kind, pid, "system", body)
+
+
+def _send_queued_rows(rows: list, cfg: dict | None, mailer=None) -> int:
+    now = datetime.now(timezone.utc)
     if cfg and mail_paused():
         return 0                                         # les messages restent en file
     done, own = 0, mailer is None
@@ -596,8 +651,9 @@ def send_queued(mailer=None, cfg=None) -> int:
                               reply_to_id=(last or {}).get("external_id"))
                 result = mailer.send(msg, thread_ref=(last or {}).get("thread_ref") if cfg["mode"] == "google" else None)
                 execute("UPDATE messages SET status = 'sent', external_id = %s, thread_ref = %s, from_email = %s, "
-                        "sent_at = NOW(), error = NULL WHERE id = %s",
-                        [result["external_id"], (last or {}).get("thread_ref") or result["thread_ref"], cfg["email"], m["id"]])
+                        "sent_at = NOW(), error = NULL, mail_account_id = COALESCE(mail_account_id, %s) WHERE id = %s",
+                        [result["external_id"], (last or {}).get("thread_ref") or result["thread_ref"], cfg["email"],
+                         cfg.get("account_id"), m["id"]])
                 _queued_retry.pop(m["id"], None)
                 redact_message(m["id"])                         # lien personnel de formulaire : jeton masqué une fois parti
                 set_mail_health("ok")
@@ -614,7 +670,7 @@ def send_queued(mailer=None, cfg=None) -> int:
                 if tries >= MAX_QUEUED_TRIES:
                     execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s",
                             [f"Échec après {tries} essais : {e}"[:300], m["id"]])
-                    log_activity(kind, m[col], "system", f"Email non envoyé après {tries} essais : {e}")
+                    _log_msg(kind, m[col], f"Email non envoyé après {tries} essais : {e}")
                 else:
                     execute("UPDATE messages SET error = %s WHERE id = %s",
                             [f"Essai {tries}/{MAX_QUEUED_TRIES} raté, nouvel essai bientôt : {e}"[:300], m["id"]])
@@ -625,12 +681,12 @@ def send_queued(mailer=None, cfg=None) -> int:
                 execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s", [str(e)[:300], m["id"]])
                 if isinstance(e, RecipientError) and e.permanent:
                     suppress_prospect(kind, {}, "rebond", emails=[m["to_email"]], whole=False)
-                log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
+                _log_msg(kind, m[col], f"Email non envoyé : {e}")
             except Exception as e:                                  # adresse mal formée, etc. : sans ça, ce message
                 logger.exception(f"Email en file {m['id']} en échec")  # resterait en tête de file et bloquerait les autres
                 execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s",
                         [f"Erreur inattendue : {e}"[:300], m["id"]])
-                log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
+                _log_msg(kind, m[col], f"Email non envoyé : {e}")
     finally:
         if own and mailer is not None and hasattr(mailer, "close"):
             mailer.close()

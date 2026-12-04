@@ -9,23 +9,26 @@ const KINDS = {
   email:     { label: 'Adresse',   plural: 'Adresses',  placeholder: 'contact@marque.fr', hint: 'Cette adresse ne recevra plus rien.' },
   domain:    { label: 'Domaine',   plural: 'Domaines',  placeholder: 'marque.fr',         hint: 'Aucune adresse de ce domaine ne sera contactée, et la marque dont c’est le site non plus.' },
   instagram: { label: 'Instagram', plural: 'Instagram', placeholder: '@compte',           hint: 'Ce compte ne recevra plus de message Instagram, et sa fiche plus d’email.' },
+  // TikTok : proposé à l'ajout (créateurs TikTok), onglet affiché seulement s'il y en a
+  tiktok:    { label: 'TikTok',    plural: 'TikTok',    placeholder: '@compte',           hint: 'Ce compte TikTok ne sera plus contacté, et sa fiche plus rien.', extra: true, form: true },
   // Messageries Unipile : ajoutés par le robot (STOP sur LinkedIn ou WhatsApp) ; à la main, on colle le lien ou le numéro
   linkedin:  { label: 'LinkedIn',  plural: 'LinkedIn',  placeholder: 'linkedin.com/in/…',  hint: 'Ce profil ne recevra plus d’invitation ni de message LinkedIn, et sa fiche plus rien.', extra: true },
   whatsapp:  { label: 'WhatsApp',  plural: 'WhatsApp',  placeholder: '+33 6 12 34 56 78',   hint: 'Ce numéro ne recevra plus de message WhatsApp, et sa fiche plus rien.', extra: true },
 }
-const BASE = Object.entries(KINDS).filter(([, v]) => !v.extra)
+const BASE = Object.entries(KINDS).filter(([, v]) => !v.extra || v.form)
 
 const REASONS = {
   stop: 'A répondu STOP', refus: 'Ne veut plus être contacté', rebond: 'Adresse inexistante',
   suppression: 'Fiche supprimée', manuel: 'Ajouté à la main', parti: 'A quitté la société',
 }
 
-const shown = (row) => (row.kind === 'instagram' ? `@${row.value}` : row.value)
+const shown = (row) => (row.kind === 'instagram' || row.kind === 'tiktok' ? `@${row.value}` : row.value)
 
 /** Devine le type à partir de ce qui est tapé (sans écraser un choix fait à la main). */
 function guess(value) {
   const v = value.trim().toLowerCase()
   if (v.includes('linkedin.com/')) return 'linkedin'
+  if (v.includes('tiktok.com/')) return 'tiktok'
   if (/^\+?[\d\s.()-]{8,}$/.test(v)) return 'whatsapp'
   if (v.startsWith('@') || v.includes('instagram.com/')) return 'instagram'
   if (v.includes('@')) return 'email'
@@ -40,6 +43,7 @@ function check(kind, value) {
   if (kind === 'domain' && !/^(https?:\/\/)?(www\.)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(\/.*)?$/.test(v)) return 'Écris un domaine comme marque.fr, sans espace.'
   if (kind === 'linkedin' && !/linkedin\.com\/(in|company)\/[^/\s]+/.test(v)) return 'Colle le lien du profil, comme linkedin.com/in/prenom-nom.'
   if (kind === 'whatsapp' && v.replace(/\D/g, '').length < 8) return 'Écris un numéro complet, comme +33 6 12 34 56 78.'
+  if (kind === 'tiktok' && !/^@?[a-z0-9_.]{1,30}$/.test(v.replace(/^(https?:\/\/)?(www\.|m\.)?tiktok\.com\//, '').replace(/^@/, '').replace(/[/?].*$/, ''))) return 'Écris un compte comme @createur.'
   if (kind === 'instagram' && !/^@?[a-z0-9_.]{1,30}$/.test(v.replace(/^(https?:\/\/)?(www\.)?instagram\.com\//, '').replace(/\/.*$/, ''))) return 'Écris un compte comme @marque.'
   return ''
 }

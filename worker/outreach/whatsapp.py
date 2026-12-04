@@ -8,7 +8,7 @@ WhatsApp est connecté par Unipile → envoi par outreach/unipile_send.py. Les c
 """
 import logging
 
-from database import execute, fetchall, log_activity
+from database import creator_label, execute, fetchall, log_activity
 from textutils import is_fr_mobile, phone_e164, render, wa_link
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ def whatsapp_steps(limit: int = 100) -> int:
         if why:
             seqs._stop(kind, ps, p, why)
             continue
-        name = p.get("nom") if kind == "brand" else f"@{p['instagram_handle']}"
+        name = p.get("nom") if kind == "brand" else creator_label(p)
         number, published = target_number(kind, p)
         if not number:
             log_activity(kind, p["id"], "sequence", "Étape WhatsApp passée : aucun WhatsApp publié ni mobile connu")

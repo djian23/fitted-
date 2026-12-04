@@ -4,6 +4,7 @@ import { api, notifyChanged } from '../../api'
 import { Alert, Notice, Spinner, timeAgo, fmtDate } from '../ui'
 import PitchBlock from './PitchBlock'
 import { NameLink, ProfileLine, Reasons, STAGE, STAGES, ScoreRing, StageBadge } from './shared'
+import { creatorLabel } from '../../lib/tiktok.js'
 
 /** Étape du match, modifiable d'un geste. */
 function StageStepper({ value, onChange, disabled }) {
@@ -76,7 +77,7 @@ function MatchCard({ match }) {
     setSavedNote(note.trim()); setNote(note.trim())
   })
   const remove = () => {
-    if (!window.confirm(`Supprimer le match ${match.brand.nom} ↔ @${match.creator.instagram_handle} ?`)) return
+    if (!window.confirm(`Supprimer le match ${match.brand.nom} ↔ ${creatorLabel(match.creator)} ?`)) return
     run('delete', () => api.deleteMatch(match.id))
   }
 

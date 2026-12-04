@@ -74,6 +74,7 @@ export const api = {
   sendEmail:      (kind, id, subject, body) => post(`${base(kind)}/${id}/email`, { subject, body }),
   // WhatsApp : rien n'est envoyé d'ici, on note l'ouverture du lien wa.me puis le message envoyé à la main
   whatsapp:       (kind, id, data) => post(`${base(kind)}/${id}/whatsapp`, data),
+  tiktok:         (id, data) => post(`/api/creators/${id}/tiktok`, data),
 
   // Contacts d'une fiche (le principal d'une marque est son décideur)
   contacts:       (kind, prospectId) => req(`/api/contacts?${qs({ kind, prospect_id: prospectId })}`),
@@ -130,6 +131,7 @@ export const api = {
   googleUrl:        () => req('/api/settings/google/url'),
   saveIntegrations: (data) => put('/api/settings/integrations', data),
   saveLlm:          (data) => put('/api/settings/llm', data),
+  saveTiktok:       (data) => put('/api/settings/tiktok', data),
   jobs:             () => req('/api/jobs'),
   triggerJob:       (job) => post(`/api/jobs/${job}`),
 

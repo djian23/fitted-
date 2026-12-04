@@ -100,7 +100,7 @@ def alerts():
 _SUBS_SQL = """
 SELECT s.id, s.form_id, s.form_titre, s.target, s.source, s.score, s.hot, s.excluded, s.created_new, s.seen_at, s.created_at,
        s.brand_id, s.creator_id, s.answers, s.questions, s.applied, s.duration_s, s.consent,
-       b.nom AS brand_nom, c.instagram_handle AS creator_handle
+       b.nom AS brand_nom, COALESCE(c.instagram_handle, c.tiktok_handle || ' · TikTok') AS creator_handle
 FROM form_submissions s LEFT JOIN brands b ON b.id = s.brand_id LEFT JOIN creators c ON c.id = s.creator_id
 """
 

@@ -8,11 +8,19 @@ const TARGETS = [['brand', 'Marques'], ['creator', 'Influenceurs']]
 const TARGET_LABEL = { brand: 'Marques', creator: 'Influenceurs' }
 const TARGET_HINT = {
   brand: 'Marques et sociétés du domaine, trouvées avec les outils que tu coches.',
-  creator: 'Influenceurs Instagram français du domaine, dans la taille d’audience choisie.',
+  creator: 'Influenceurs français du domaine, sur Instagram, TikTok ou les deux, dans la taille d’audience choisie.',
 }
-const SOURCE_NAME = Object.fromEntries(SOURCES.map(s => [s.id, s.label]))
+const SOURCE_NAME = { ...Object.fromEntries(SOURCES.map(s => [s.id, s.label])), tiktok: 'TikTok' }
 const MAX_KEYWORDS = 8
 const HIKER = 'hiker_api_key'
+const APIFY = 'apify_api_token'
+// Créateurs : deux plateformes, chacune avec son outil
+const PLATFORMS = [
+  { id: 'instagram', label: 'Instagram', key: HIKER, hint: 'Comptes des hashtags du domaine, avec abonnés, engagement et partenariats (HikerAPI).' },
+  { id: 'tiktok', label: 'TikTok', key: APIFY,
+    hint: 'Créateurs des vidéos récentes des hashtags du domaine, vus depuis la France (Apify, payé à l’usage : environ 1,50 $ au plus par recherche).' },
+]
+const ACTIVE_DAYS = [[30, '30 jours'], [60, '60 jours'], [90, '90 jours']]
 
 const SEARCH_STATUS = {
   pending: { label: 'En attente', cls: 'bg-white/8 text-tx2' },
@@ -285,6 +293,38 @@ function LinkedinOptions({ effectif, setEffectif, decideurs, setDecideurs }) {
   )
 }
 
+/** Source TikTok : pays, activité récente, formule de l'engagement et coût. */
+function TiktokOptions({ pays, setPays, actif, setActif, budget }) {
+  const usd = (n) => `${Number(n || 0).toFixed(2).replace('.', ',')} $`
+  return (
+    <div className="card2 px-3.5 py-3 space-y-3">
+      <div className="space-y-2">
+        <p className="text-sm font-bold text-white">TikTok : pays</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Pays des créateurs TikTok">
+          <Choice active={pays === 'FR'} onClick={() => setPays('FR')}>France seulement</Choice>
+          <Choice active={pays === 'all'} onClick={() => setPays('all')}>Tous pays</Choice>
+        </div>
+        <p className="text-xs text-tx3 leading-snug">France : région du compte, pays de publication des vidéos, langue des légendes et de la bio. Les vidéos sont lues depuis la France.</p>
+      </div>
+      <div className="space-y-2">
+        <p className="text-sm font-bold text-white">TikTok : dernière vidéo il y a moins de</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Activité récente">
+          {ACTIVE_DAYS.map(([d, label]) => <Choice key={d} active={actif === d} onClick={() => setActif(d)}>{label}</Choice>)}
+        </div>
+      </div>
+      <p className="text-xs text-tx3 leading-relaxed">
+        Pour chaque créateur : abonnés, nombre de vidéos, vues moyennes et engagement TikTok, c’est-à-dire la médiane, sur
+        ses 8 dernières vidéos, de (j’aime + commentaires + partages) ÷ vues. Email et compte Instagram sont repris de sa bio
+        ou de son lien en bio.
+      </p>
+      <p className="text-xs text-tx3 leading-relaxed">
+        Coût : environ 1,50 $ au plus par recherche.
+        {budget && <> Aujourd’hui : {usd(budget.spent_today_usd)} dépensés sur un plafond de {usd(budget.daily_budget_usd)} (<Link to="/settings" className="link">Réglages</Link>).</>}
+      </p>
+    </div>
+  )
+}
+
 /* ───────── Formulaire ───────── */
 function SearchForm({ settings, onCreated }) {
   const [target, setTarget]         = useState('brand')
@@ -299,6 +339,9 @@ function SearchForm({ settings, onCreated }) {
   const [recurrente, setRecurrente] = useState(false)
   const [effectif, setEffectif]     = useState([])         // source LinkedIn : tranches d'effectif
   const [decideurs, setDecideurs]   = useState(true)       // source LinkedIn : chercher aussi les décideurs
+  const [platforms, setPlatforms]   = useState(null)       // créateurs : null = pas encore touché
+  const [pays, setPays]             = useState('FR')       // TikTok : France seulement ou tous pays
+  const [actif, setActif]           = useState(60)         // TikTok : dernière vidéo il y a moins de N jours
   const [tried, setTried]           = useState(false)
   const [sending, setSending]       = useState(false)
   const [error, setError]           = useState('')
@@ -310,6 +353,12 @@ function SearchForm({ settings, onCreated }) {
   // LinkedIn n'est jamais coché d'office : il consomme les quotas du compte LinkedIn connecté
   const sources = (picked ?? available.filter(id => id !== 'linkedin')).filter(id => available.includes(id))
   const hikerMissing = !has(HIKER)
+  const apifyMissing = !has(APIFY)
+  // plateformes cochées : par défaut Instagram, ou TikTok si seule la clé Apify est là
+  const creatorSources = (platforms ?? (hikerMissing && !apifyMissing ? ['tiktok'] : ['instagram']))
+    .filter(id => has(PLATFORMS.find(x => x.id === id).key))
+  const withTiktok = !brand && creatorSources.includes('tiktok')
+  const tiktok = settings?.tiktok
   const min = Number(fmin), max = Number(fmax), wanted = Number(maxResults)
   const size = SIZES.find(s => s.min === min && s.max === max)
   const cityUnknown = ville.trim() && !CITIES.some(c => c.toLowerCase() === ville.trim().toLowerCase())
@@ -317,16 +366,18 @@ function SearchForm({ settings, onCreated }) {
   const problems = []
   if (!domaine) problems.push('Choisis un domaine.')
   if (brand && !sources.length) problems.push('Coche au moins un outil de recherche.')
+  if (!brand && !creatorSources.length && !(hikerMissing && apifyMissing)) problems.push('Coche Instagram, TikTok ou les deux.')
   if (!brand) {
     if (!fmin || !fmax || !Number.isInteger(min) || !Number.isInteger(max) || min < 1) problems.push('Indique un minimum et un maximum d’abonnés.')
     else if (min >= max) problems.push('Le minimum d’abonnés doit être inférieur au maximum.')
     else if (max > 50_000_000) problems.push('Le maximum d’abonnés est trop grand.')
   }
   if (!Number.isInteger(wanted) || wanted < 5 || wanted > 200) problems.push('Le nombre de résultats doit être compris entre 5 et 200.')
-  const blocked = !brand && hikerMissing
+  const blocked = !brand && hikerMissing && apifyMissing
 
   const edit = (setter) => (v) => { setter(v); setDone(false); setError('') }
   const toggleSource = (id) => edit(setPicked)(sources.includes(id) ? sources.filter(x => x !== id) : [...sources, id])
+  const togglePlatform = (id) => edit(setPlatforms)(creatorSources.includes(id) ? creatorSources.filter(x => x !== id) : [...creatorSources, id])
 
   async function submit(e) {
     e.preventDefault()
@@ -340,8 +391,9 @@ function SearchForm({ settings, onCreated }) {
     try {
       const created = await api.createSearch({
         target, domaine, keywords: kw, max_results: wanted, recurrente,
-        ...(brand ? { ville: ville.trim() || null, sources } : { followers_min: min, followers_max: max }),
+        ...(brand ? { ville: ville.trim() || null, sources } : { followers_min: min, followers_max: max, sources: creatorSources }),
         ...(brand && sources.includes('linkedin') ? { options: { effectif, decideurs } } : {}),
+        ...(withTiktok ? { options: { pays, actif_jours: actif } } : {}),
       })
       setKeywords(kw); setDraft(''); setTried(false); setDone(true)
       onCreated(created)
@@ -434,6 +486,32 @@ function SearchForm({ settings, onCreated }) {
           </Group>
         </>
       ) : (
+        <>
+        <Group label="Plateformes" hint={creatorSources.length > 1 ? 'Le nombre de résultats est partagé entre Instagram et TikTok.' : null}>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {PLATFORMS.map(x => {
+              const ok = has(x.key), on = ok && creatorSources.includes(x.id)
+              return (
+                <div key={x.id} className={`card2 flex items-start gap-3 px-3.5 py-3 transition-colors ${on ? '!border-blue/50' : ''}`}>
+                  <input
+                    id={`platform-${x.id}`} type="checkbox" className="mt-0.5 h-[18px] w-[18px] shrink-0 accent-blue cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    checked={on} disabled={!ok} onChange={() => togglePlatform(x.id)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor={`platform-${x.id}`} className={`block ${ok ? 'cursor-pointer' : ''}`}>
+                      <span className={`block text-sm font-bold ${ok ? 'text-white' : 'text-tx2'}`}>{x.label}</span>
+                      <span className="block text-xs text-tx3 leading-snug mt-0.5">{x.hint}</span>
+                    </label>
+                    {!ok && <div className="mt-1.5"><MissingKey what={x.id === 'tiktok' ? 'Ajouter le jeton Apify dans Réglages' : 'Ajouter la clé HikerAPI dans Réglages'} /></div>}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          {withTiktok && (
+            <TiktokOptions pays={pays} setPays={edit(setPays)} actif={actif} setActif={edit(setActif)} budget={tiktok} />
+          )}
+        </Group>
         <Group label="Taille d’audience">
           <div className="flex flex-wrap gap-2" role="group" aria-label="Taille d’audience">
             {SIZES.map(s => (
@@ -449,19 +527,22 @@ function SearchForm({ settings, onCreated }) {
               <input className="input tabular-nums" type="number" inputMode="numeric" min="1" step="500" value={fmax} onChange={e => edit(setFmax)(e.target.value)} />
             </Field>
           </div>
-          {hikerMissing && (
+          {hikerMissing && apifyMissing && (
             <Alert tone="warn">
-              La recherche d’influenceurs passe par Instagram et a besoin de la clé HikerAPI, qui n’est pas configurée.{' '}
-              <Link to="/settings" className="underline font-semibold whitespace-nowrap">Ajouter la clé</Link>
+              La recherche d’influenceurs passe par Instagram (clé HikerAPI) ou TikTok (jeton Apify) : aucun des deux n’est configuré.{' '}
+              <Link to="/settings" className="underline font-semibold whitespace-nowrap">Ajouter une clé</Link>
             </Alert>
           )}
         </Group>
+        </>
       )}
 
       <div className="grid gap-5 sm:grid-cols-2 sm:items-start">
         <Field
           label="Résultats visés"
-          hint={brand ? 'Entre 5 et 200.' : 'Entre 5 et 200. Plus tu en demandes, plus la recherche consomme de crédit HikerAPI.'}
+          hint={brand ? 'Entre 5 et 200.' : withTiktok
+            ? 'Entre 5 et 200. TikTok analyse au plus 40 profils par recherche, pour borner son coût.'
+            : 'Entre 5 et 200. Plus tu en demandes, plus la recherche consomme de crédit HikerAPI.'}
         >
           <input
             className="input tabular-nums" type="number" inputMode="numeric" min="5" max="200" step="5"
@@ -488,7 +569,7 @@ function SearchForm({ settings, onCreated }) {
           {sending && <Spinner />}
           {sending ? 'Lancement…' : 'Lancer la recherche'}
         </button>
-        {blocked && <p className="text-xs text-tx3 text-center">Bouton désactivé : ajoute d’abord la clé HikerAPI dans Réglages.</p>}
+        {blocked && <p className="text-xs text-tx3 text-center">Bouton désactivé : ajoute d’abord la clé HikerAPI ou le jeton Apify dans Réglages.</p>}
       </div>
     </form>
   )
@@ -535,6 +616,7 @@ function SearchCard({ s, fresh, onPatched, onDeleted }) {
   const brand = s.target === 'brand'
   const rows = sourceRows(s)
   const insta = !brand ? s.details?.instagram : null
+  const tt = !brand ? s.details?.tiktok : null
   const rowErrors = rows.some(r => r.error)
   const ran = Boolean(s.started_at)
   const what = brand ? 'marques' : 'profils'
@@ -568,9 +650,9 @@ function SearchCard({ s, fresh, onPatched, onDeleted }) {
         <StatusPill status={s.status} />
       </header>
 
-      {(s.keywords?.length > 0 || brand) && (
+      {(s.keywords?.length > 0 || brand || s.sources?.includes('tiktok')) && (
         <div className="flex flex-wrap gap-1.5">
-          {brand && s.sources?.map(id => <span key={id} className="chip">{SOURCE_NAME[id] || id}</span>)}
+          {(brand || s.sources?.includes('tiktok')) && s.sources?.map(id => <span key={id} className="chip">{SOURCE_NAME[id] || id}</span>)}
           {s.keywords?.map(k => <span key={k} className="chip !border-blue/30 !text-blue-t max-w-full"><span className="truncate">{k}</span></span>)}
         </div>
       )}
@@ -600,7 +682,7 @@ function SearchCard({ s, fresh, onPatched, onDeleted }) {
         </div>
       )}
 
-      {brand && (rows.length > 1 || rowErrors) && (
+      {(brand || rows.length > 1) && (rows.length > 1 || rowErrors) && (
         <ul className="rounded-xl border border-white/8 divide-y divide-white/5 text-sm">
           {rows.map(r => (
             <li key={r.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 px-3 py-2">
@@ -618,6 +700,16 @@ function SearchCard({ s, fresh, onPatched, onDeleted }) {
           {plural(insta.candidats, 'compte repéré', 'comptes repérés')}
           {insta.deja_connus != null && ` · ${plural(insta.deja_connus, 'déjà connu', 'déjà connus')}`}
           {insta.appels_api != null && ` · ${plural(insta.appels_api, 'appel', 'appels')} à HikerAPI`}
+        </p>
+      )}
+
+      {tt && tt.candidats != null && (
+        <p className="text-xs text-tx3 tabular-nums leading-relaxed">
+          TikTok : {plural(tt.candidats, 'compte repéré', 'comptes repérés')}
+          {tt.deja_connus != null && ` · ${plural(tt.deja_connus, 'déjà connu', 'déjà connus')}`}
+          {tt.fusionnes > 0 && ` · ${plural(tt.fusionnes, 'fiche Instagram complétée', 'fiches Instagram complétées')}`}
+          {tt.resultats_apify != null && ` · ${plural(tt.resultats_apify, 'résultat Apify', 'résultats Apify')}`}
+          {tt.cout_usd != null && ` · coût estimé ${Number(tt.cout_usd).toFixed(2).replace('.', ',')} $`}
         </p>
       )}
 

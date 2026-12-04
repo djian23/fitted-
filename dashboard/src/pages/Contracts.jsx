@@ -8,6 +8,7 @@ import Realised from '../components/contracts/Realised'
 import { ContractBadge, KIND, LegalNote, Progress } from '../components/contracts/shared'
 import { contractsApi } from '../lib/contracts-api'
 import { useProspect } from '../components/prospect-context'
+import { creatorLabel } from '../lib/tiktok.js'
 
 const FILTERS = [
   ['', 'Tous', null], ['sent', 'En attente', ['sent']], ['draft', 'Brouillons', ['draft']], ['signed', 'Signés', ['signed']],
@@ -224,7 +225,7 @@ function NewContract({ prefill, onClose, onCreated }) {
   )
 }
 
-const nameOf = (kind, p) => (kind === 'brand' ? p.nom : `@${p.instagram_handle}`)
+const nameOf = (kind, p) => (kind === 'brand' ? p.nom : creatorLabel(p))
 
 function ProspectPicker({ kind, value, onChange }) {
   const [q, setQ] = useState('')
@@ -280,14 +281,14 @@ function MatchPicker({ value, onChange }) {
   if (value) {
     return (
       <div className="flex items-center justify-between gap-3 rounded-[14px] border border-white/10 bg-s2 px-3.5 py-2.5">
-        <span className="min-w-0 text-sm font-bold text-white truncate">{value.brand.nom} × @{value.creator.instagram_handle}</span>
+        <span className="min-w-0 text-sm font-bold text-white truncate">{value.brand.nom} × {creatorLabel(value.creator)}</span>
         <button type="button" className="btn-ghost btn-sm min-h-[40px] sm:min-h-0" onClick={() => onChange(null)}>Changer</button>
       </div>
     )
   }
   const s = q.trim().toLowerCase()
   const shown = (matches || []).filter(m => m.status !== 'declined' &&
-    (!s || m.brand.nom.toLowerCase().includes(s) || m.creator.instagram_handle.toLowerCase().includes(s))).slice(0, 8)
+    (!s || m.brand.nom.toLowerCase().includes(s) || creatorLabel(m.creator).toLowerCase().includes(s))).slice(0, 8)
   return (
     <div className="space-y-1.5">
       <input className="input" type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Chercher un match…" aria-label="Chercher un match" />
@@ -297,7 +298,7 @@ function MatchPicker({ value, onChange }) {
         {shown.map(m => (
           <li key={m.id}>
             <button type="button" onClick={() => onChange(m)} className="w-full text-left px-3.5 py-2.5 min-h-[44px] hover:bg-white/5 flex items-center justify-between gap-3">
-              <span className="min-w-0 text-sm font-semibold text-white truncate">{m.brand.nom} × @{m.creator.instagram_handle}</span>
+              <span className="min-w-0 text-sm font-semibold text-white truncate">{m.brand.nom} × {creatorLabel(m.creator)}</span>
               <span className="text-xs text-blue-l shrink-0">Choisir</span>
             </button>
           </li>

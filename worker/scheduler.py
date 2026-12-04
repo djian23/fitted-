@@ -149,7 +149,7 @@ def _heartbeat():
         "secrets_key": vault.available(),
         "mail": bool(load_config()),
         "keys": {k: bool(get_key(k)) for k in
-                 ("hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username",
+                 ("hiker_api_key", "apify_api_token", "outscraper_api_key", "meta_access_token", "instagram_username",
                   *sorted(llm_keys))},
         "llm": llm_info,
     }, {})

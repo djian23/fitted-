@@ -28,7 +28,8 @@ Réponds uniquement par un tableau JSON : [{"id": "...", "score": 0, "raison": "
 BRAND_FIELDS = ["nom", "secteur", "domaine", "description", "categorie", "ville", "instagram_handle", "instagram_followers",
                 "est_ecommerce", "plateforme", "a_pub_meta", "nb_pubs_meta", "effectif", "chiffre_affaires", "note_google"]
 CREATOR_FIELDS = ["instagram_handle", "nom", "niche", "bio", "followers", "engagement_rate", "avg_views", "ville", "pays",
-                  "categorie", "marques_partenaires", "hashtags", "posts_par_semaine", "part_reels", "est_business"]
+                  "categorie", "marques_partenaires", "hashtags", "posts_par_semaine", "part_reels", "est_business",
+                  "tiktok_handle", "tiktok_followers", "tiktok_engagement", "tiktok_avg_views", "tiktok_posts_semaine"]
 
 EMOJI = re.compile("[\U0001F000-\U0001FFFF☀-➿️]")
 # Une bio contient souvent un email, un numéro ou un lien : on les retire avant d'envoyer la fiche à l'IA.

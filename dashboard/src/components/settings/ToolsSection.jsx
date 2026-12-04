@@ -14,6 +14,15 @@ const TOOLS = [
     link: ['https://hikerapi.com', 'hikerapi.com'],
   },
   {
+    key: 'apify_api_token', name: 'Apify (TikTok)', field: 'Jeton Apify',
+    use: 'Recherche TikTok : trouve les créateurs TikTok d’un domaine avec leurs abonnés, leurs vues et leur engagement. '
+      + 'Payé à l’usage : environ 1,50 $ au plus par recherche, dans la limite du plafond du jour ci-dessous. '
+      + 'Crée le jeton dans la console Apify, rubrique Settings puis API & Integrations.',
+    without: 'Sans lui, la source « TikTok » ne peut pas tourner.',
+    link: ['https://console.apify.com/settings/integrations', 'console.apify.com'],
+    masculine: true,
+  },
+  {
     key: 'outscraper_api_key', name: 'Outscraper', field: 'Clé Outscraper',
     use: 'Recherche Google Maps : trouve les boutiques et les marques d’une ville, avec leur site et leur note.',
     without: 'Sans elle, la source « Google Maps » échoue.',
@@ -39,6 +48,7 @@ export default function ToolsSection({ settings, reload }) {
       </SectionHead>
       <div className="grid gap-4 lg:grid-cols-2">
         {TOOLS.map(t => <KeyCard key={t.key} tool={t} configured={integrations[t.key]} ready={ready} reload={reload} />)}
+        <TiktokBudgetCard tiktok={settings.tiktok} reload={reload} />
         <InstagramCard integrations={integrations} ready={ready} reload={reload} />
       </div>
       <AiSection settings={settings} reload={reload} />
@@ -96,6 +106,39 @@ function KeyCard({ tool, configured, ready, reload }) {
         )}
         <span className="text-xs sm:ml-auto"><Ext href={tool.link[0]}>{tool.link[1]}</Ext></span>
       </SaveBar>
+    </form>
+  )
+}
+
+/** Plafond de dépense Apify par jour : au-delà, plus aucune recherche TikTok ne part jusqu'au lendemain. */
+function TiktokBudgetCard({ tiktok, reload }) {
+  const t = tiktok || { daily_budget_usd: 5, spent_today_usd: 0, remaining_usd: 5, results_today: 0 }
+  const [value, setValue] = useState(String(t.daily_budget_usd))
+  const save = useSave()
+  useEffect(() => { setValue(String(t.daily_budget_usd)) }, [t.daily_budget_usd])
+  const usd = (n) => `${Number(n || 0).toFixed(2).replace('.', ',')} $`
+  const reached = t.remaining_usd <= 0.01
+
+  async function submit(e) {
+    e.preventDefault()
+    const n = Number(String(value).replace(',', '.'))
+    if (!Number.isFinite(n) || n < 0 || n > 500) return save.fail('Indique un montant entre 0 et 500 dollars.')
+    const ok = await save.run(() => api.saveTiktok({ daily_budget_usd: n }), 'Plafond TikTok enregistré.')
+    if (ok) reload()
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="card p-4 sm:p-5 space-y-4 flex flex-col">
+      <CardHead name="Plafond TikTok du jour" pill={<StatePill tone={reached ? 'amber' : 'green'}>{reached ? 'Atteint' : `${usd(t.remaining_usd)} restants`}</StatePill>}>
+        Dépense Apify estimée aujourd’hui : <span className="text-white font-semibold tabular-nums">{usd(t.spent_today_usd)}</span> sur{' '}
+        <span className="tabular-nums">{usd(t.daily_budget_usd)}</span> ({t.results_today || 0} résultats). Une fois le plafond atteint,
+        les recherches TikTok s’arrêtent proprement et reprennent le lendemain.
+      </CardHead>
+      <Field label="Plafond par jour, en dollars" className="flex-1">
+        <input className="input" inputMode="decimal" value={value} onChange={e => setValue(e.target.value)} aria-describedby="tiktok-budget-hint" />
+      </Field>
+      <p id="tiktok-budget-hint" className="text-xs text-tx3">Une recherche coûte au plus 1,60 $ environ (0,60 $ pour les vidéos des hashtags, 1 $ pour les profils analysés).</p>
+      <SaveBar state={save} label="Enregistrer le plafond" />
     </form>
   )
 }

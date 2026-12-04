@@ -8,6 +8,7 @@ import smtplib
 import time
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import UUID
 from urllib.parse import urlencode
 
 import httpx
@@ -17,12 +18,13 @@ from pydantic import BaseModel, Field
 
 import vault
 import demo
+import mail_accounts_lib as boxes
 from db import execute, get_setting, is_demo, set_setting
 
 router = APIRouter()
 public_router = APIRouter()          # retour OAuth Google : appelé par le navigateur, sans clé admin
 
-INTEGRATION_KEYS = ["hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username", "instagram_password",
+INTEGRATION_KEYS = ["hiker_api_key", "apify_api_token", "outscraper_api_key", "meta_access_token", "instagram_username", "instagram_password",
                     "openrouter_api_key", "groq_api_key", "gemini_api_key", "cloudflare_api_token", "cloudflare_account_id",
                     "sambanova_api_key", "nvidia_api_key", "zai_api_key"]
 
@@ -59,6 +61,19 @@ class MailPrefs(BaseModel):
     daily_limit: int = Field(40, ge=1, le=300)
 
 
+class SmtpAccount(SmtpSettings):
+    label: Optional[str] = Field(None, max_length=80)
+    account_id: Optional[UUID] = None                             # reconnecter cette boîte (sinon : ajout)
+
+
+class AccountUpdate(BaseModel):
+    label: Optional[str] = Field(None, max_length=80)
+    from_name: Optional[str] = Field(None, max_length=80)
+    signature: Optional[str] = Field(None, max_length=1000)
+    daily_limit: Optional[int] = Field(None, ge=1, le=300)
+    active: Optional[bool] = None
+
+
 class LlmPrefs(BaseModel):
     order: Optional[list[str]] = Field(None, max_length=20)
     exclude_training: Optional[bool] = None
@@ -90,19 +105,23 @@ def dashboard_url() -> str:
     return "http://localhost:5173"
 
 
-def sign_state() -> str:
+def sign_state(target: str = "default") -> str:
+    """État OAuth signé : l'heure et la boîte à connecter (default : la boîte par défaut, new : une boîte de plus,
+    ou l'id d'une boîte à reconnecter)."""
     ts = str(int(time.time()))
-    sig = hmac.new(os.environ.get("API_SECRET_KEY", "").encode(), ts.encode(), hashlib.sha256).hexdigest()[:32]
-    return f"{ts}.{sig}"
+    sig = hmac.new(os.environ.get("API_SECRET_KEY", "").encode(), f"{ts}.{target}".encode(), hashlib.sha256).hexdigest()[:32]
+    return f"{ts}.{target}.{sig}"
 
 
-def check_state(state: str) -> bool:
+def check_state(state: str) -> str | None:
+    """La boîte visée par l'état OAuth, ou None si l'état est faux ou expiré (15 minutes)."""
     try:
-        ts, sig = state.split(".")
-        expected = hmac.new(os.environ.get("API_SECRET_KEY", "").encode(), ts.encode(), hashlib.sha256).hexdigest()[:32]
-        return hmac.compare_digest(sig, expected) and time.time() - int(ts) < 900
+        ts, target, sig = state.split(".")
+        expected = hmac.new(os.environ.get("API_SECRET_KEY", "").encode(), f"{ts}.{target}".encode(),
+                            hashlib.sha256).hexdigest()[:32]
+        return target if hmac.compare_digest(sig, expected) and time.time() - int(ts) < 900 else None
     except ValueError:
-        return False
+        return None
 
 
 def test_smtp(email: str, password: str, host: str, port: int) -> str | None:
@@ -147,7 +166,9 @@ def unipile_alerts() -> list:
 @router.get("")
 def get_settings(request: Request):
     if is_demo():
-        return demo.settings()
+        s = demo.settings()
+        s["mail_accounts"] = [boxes.public(r) for r in boxes.rows()]
+        return s
     mail, mail_secret = get_setting("mail")
     google, google_secret = get_setting("google_oauth")
     _, keys = get_setting("integrations")
@@ -158,6 +179,7 @@ def get_settings(request: Request):
         online = (datetime.now(timezone.utc) - datetime.fromisoformat(seen)).total_seconds() < 180
     worker_keys = worker.get("keys") or {}
     now = datetime.now(timezone.utc).isoformat()
+    accounts = [boxes.public(r) for r in boxes.rows() if r["active"] or r["connected_at"]]
 
     def pause(key):
         """Pause en cours d'un canal d'envoi (posée par le worker après un blocage), sinon None."""
@@ -178,10 +200,45 @@ def get_settings(request: Request):
                    "has_secret": bool(google_secret.get("client_secret") or os.environ.get("GMAIL_CLIENT_SECRET")),
                    "redirect_uri": f"{api_url(request)}/oauth/google/callback"},
         "integrations": {**{k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS}, **unipile_flags()},
-        "pauses": {"mail": pause("mail_health"), "dm": pause("dm_health"), "unipile": unipile_alerts()},
+        "mail_accounts": accounts,
+        # pause de l'ancienne boîte unique, sinon la première boîte en pause (son adresse est dans « email »)
+        "pauses": {"mail": pause("mail_health") if not accounts else next((a["pause"] for a in accounts if a["pause"]), None),
+                   "mail_accounts": [a["pause"] for a in accounts if a["pause"]],
+                   "dm": pause("dm_health"), "unipile": unipile_alerts()},
         "worker": {"online": online, "seen_at": seen, "mail": worker.get("mail", False)},
         "llm": llm_block(keys, worker_keys, worker, now),
+        "tiktok": tiktok_block(),
     }
+
+
+TIKTOK_DAILY_BUDGET_USD = 5.0       # même valeur par défaut que worker/sources/apify.py
+
+
+def tiktok_block() -> dict:
+    """Plafond journalier de dépense Apify (TikTok) et dépense du jour (heure de Paris)."""
+    cfg, _ = get_setting("tiktok")
+    try:
+        budget = max(0.0, float(cfg.get("daily_budget_usd", TIKTOK_DAILY_BUDGET_USD)))
+    except (TypeError, ValueError):
+        budget = TIKTOK_DAILY_BUDGET_USD
+    row = execute("SELECT COALESCE(SUM(cost_usd), 0) AS c, COALESCE(SUM(results), 0) AS n FROM apify_usage "
+                  "WHERE day = (NOW() AT TIME ZONE 'Europe/Paris')::date")
+    spent = float(row["c"]) if row else 0.0
+    return {"daily_budget_usd": budget, "spent_today_usd": round(spent, 2), "results_today": int(row["n"]) if row else 0,
+            "remaining_usd": round(max(0.0, budget - spent), 2)}
+
+
+class TiktokPrefs(BaseModel):
+    daily_budget_usd: float = Field(ge=0, le=500)
+
+
+@router.put("/tiktok")
+def save_tiktok(body: TiktokPrefs):
+    if is_demo():
+        return {"ok": True, **demo.settings()["tiktok"], "daily_budget_usd": body.daily_budget_usd}
+    cfg, _ = get_setting("tiktok")
+    set_setting("tiktok", {**cfg, "daily_budget_usd": round(body.daily_budget_usd, 2)}, {})
+    return {"ok": True, **tiktok_block()}
 
 
 def llm_prefs() -> dict:
@@ -267,26 +324,112 @@ def save_smtp(body: SmtpSettings):
         error = test_imap(body.email, password, body.imap_host, body.imap_port)
     if error:
         raise HTTPException(400, error)
-    public = {**mail, "mode": "smtp", "email": body.email.strip().lower(), "smtp_host": body.smtp_host.strip(),
-              "smtp_port": body.smtp_port, "imap_host": body.imap_host.strip(), "imap_port": body.imap_port,
-              "connected_at": datetime.now(timezone.utc).isoformat()}
-    set_setting("mail", public, {"password": password})
+    # ancien parcours « une seule boîte » : c'est la boîte par défaut qui est (re)connectée
+    boxes.save(body.email, "smtp", _smtp_config(body), {"password": password}, replace_default=True)
     set_setting("mail_health", {"state": "ok"}, {})        # boîte reconnectée : on lève la pause éventuelle
     return {"ok": True, "warning": None if body.imap_host else "Sans serveur IMAP, les réponses ne seront pas détectées."}
 
 
+def _smtp_config(body: SmtpSettings) -> dict:
+    return {"smtp_host": body.smtp_host.strip(), "smtp_port": body.smtp_port, "imap_host": body.imap_host.strip(),
+            "imap_port": body.imap_port}
+
+
 @router.put("/mail/prefs")
 def save_prefs(body: MailPrefs):
+    """Préférences de la boîte par défaut (ancien écran)."""
+    d = fetchone_default()
+    if d:
+        return update_account(d["id"], AccountUpdate(**body.model_dump()))
     mail, _ = get_setting("mail")
     set_setting("mail", {**mail, **body.model_dump()})
     return {"ok": True}
 
 
+def fetchone_default():
+    return next((r for r in boxes.rows() if r["is_default"]), None)
+
+
 @router.delete("/mail", status_code=204)
 def disconnect_mail():
+    d = fetchone_default()
+    if d:
+        boxes.disconnect(d["id"])
+        return
     mail, _ = get_setting("mail")
     keep = {k: mail[k] for k in ("from_name", "signature", "daily_limit") if k in mail}
     set_setting("mail", keep, {})
+
+
+# ── Plusieurs boîtes (docs/equipe/boites-mail.md) ─────────────────────────────
+
+@router.get("/mail/accounts")
+def list_accounts():
+    return {"data": [boxes.public(r) for r in boxes.rows()]}
+
+
+@router.post("/mail/accounts/smtp", status_code=201)
+def add_smtp_account(body: SmtpAccount):
+    """Ajoute (ou reconnecte, avec account_id) une boîte SMTP / IMAP, après avoir testé la connexion."""
+    need_vault()
+    current = boxes.get(body.account_id) if body.account_id else \
+        execute("SELECT * FROM mail_accounts WHERE lower(email) = %s", [body.email.strip().lower()])
+    old = vault.unseal(current["secret"]) if current and current["mode"] == "smtp" else {}
+    password = body.password or old.get("password")
+    if not password:
+        raise HTTPException(400, "Le mot de passe est obligatoire")
+    error = test_smtp(body.email, password, body.smtp_host, body.smtp_port)
+    if not error and body.imap_host:
+        error = test_imap(body.email, password, body.imap_host, body.imap_port)
+    if error:
+        raise HTTPException(400, error)
+    row = boxes.save(body.email, "smtp", _smtp_config(body), {"password": password}, account_id=body.account_id,
+                     label=(body.label or "").strip() or None)
+    return {**boxes.public(row), "warning": None if body.imap_host else "Sans serveur IMAP, les réponses ne seront pas détectées."}
+
+
+@router.patch("/mail/accounts/{account_id}")
+def update_account(account_id: UUID, body: AccountUpdate):
+    row = boxes.get(account_id)
+    if not row:
+        raise HTTPException(404, "Boîte introuvable")
+    data = body.model_dump(exclude_unset=True)
+    if "label" in data:
+        data["label"] = (data["label"] or "").strip() or None
+    if "from_name" in data:
+        data["from_name"] = (data["from_name"] or "").strip() or "Fitted"
+    if "signature" in data:
+        data["signature"] = (data["signature"] or "").strip()
+    if data.get("active") and row["disconnected_at"]:
+        raise HTTPException(409, "Cette boîte est déconnectée : reconnecte-la pour la réactiver.")
+    if data:
+        sets = ", ".join(f"{k} = %s" for k in data)
+        execute(f"UPDATE mail_accounts SET {sets} WHERE id = %s", [*data.values(), str(account_id)])
+    if data.get("active") is False and row["is_default"]:
+        execute("UPDATE mail_accounts SET is_default = FALSE WHERE id = %s", [str(account_id)])
+    boxes.ensure_default()
+    boxes.mirror()
+    return {"ok": True, **boxes.public(boxes.get(account_id))}
+
+
+@router.post("/mail/accounts/{account_id}/default")
+def set_default_account(account_id: UUID):
+    row = boxes.get(account_id)
+    if not row:
+        raise HTTPException(404, "Boîte introuvable")
+    if not boxes.usable(row):
+        raise HTTPException(409, "Cette boîte n'est pas connectée : elle ne peut pas être la boîte par défaut.")
+    execute("UPDATE mail_accounts SET is_default = FALSE WHERE is_default AND id <> %s", [str(account_id)])
+    execute("UPDATE mail_accounts SET is_default = TRUE WHERE id = %s", [str(account_id)])
+    boxes.mirror()
+    return {"ok": True}
+
+
+@router.delete("/mail/accounts/{account_id}", status_code=204)
+def disconnect_account(account_id: UUID):
+    if not boxes.get(account_id):
+        raise HTTPException(404, "Boîte introuvable")
+    boxes.disconnect(account_id)
 
 
 @router.put("/google")
@@ -307,15 +450,27 @@ def google_app() -> tuple[str, str]:
 
 
 @router.get("/google/url")
-def google_url(request: Request):
+def google_url(request: Request, account: Optional[str] = None):  # noqa: C901
+    """account : « new » pour ajouter une boîte, l'id d'une boîte à reconnecter ; absent : la boîte par défaut."""
     need_vault()
+    target = "default"
+    if account == "new":
+        target = "new"
+    elif account:
+        try:
+            account = str(UUID(account))
+        except ValueError:
+            raise HTTPException(400, "Boîte inconnue")
+        if not boxes.get(account):
+            raise HTTPException(404, "Boîte introuvable")
+        target = str(boxes.get(account)["id"])
     client_id, client_secret = google_app()
     if not client_id or not client_secret:
         raise HTTPException(400, "Renseigne d'abord l'identifiant et le code secret du client Google")
     return {"url": "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
         "client_id": client_id, "redirect_uri": f"{api_url(request)}/oauth/google/callback",
         "response_type": "code", "scope": SCOPES, "access_type": "offline", "prompt": "consent",
-        "state": sign_state()})}
+        "state": sign_state(target)})}
 
 
 @public_router.get("/oauth/google/callback")
@@ -323,7 +478,8 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
     back = f"{dashboard_url()}/settings"
     if error or not code:
         return RedirectResponse(f"{back}?mail=refuse")
-    if not check_state(state):
+    target = check_state(state)
+    if not target:
         return RedirectResponse(f"{back}?mail=expire")
     client_id, client_secret = google_app()
     r = httpx.post("https://oauth2.googleapis.com/token", timeout=20, data={
@@ -337,11 +493,11 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
     email = profile.json().get("emailAddress") if profile.status_code == 200 else None
     if not email:
         return RedirectResponse(f"{back}?mail=erreur")
-    mail, _ = get_setting("mail")
-    keep = {k: mail[k] for k in ("from_name", "signature", "daily_limit") if k in mail}
-    set_setting("mail", {**keep, "mode": "google", "email": email.lower(),
-                         "connected_at": datetime.now(timezone.utc).isoformat()},
-                {"refresh_token": tokens["refresh_token"]})
+    try:
+        boxes.save(email, "google", {}, {"refresh_token": tokens["refresh_token"]},
+                   account_id=None if target in ("default", "new") else target, replace_default=target == "default")
+    except HTTPException as e:
+        return RedirectResponse(f"{back}?mail={'autre' if e.status_code == 409 else 'erreur'}")
     set_setting("mail_health", {"state": "ok"}, {})
     return RedirectResponse(f"{back}?mail=ok")
 

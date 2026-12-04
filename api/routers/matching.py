@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from crm import get_prospect, log
+from crm import creator_label, get_prospect, log
 from db import execute, fetchall, fetchone
 
 router = APIRouter()
@@ -31,9 +31,13 @@ def match_score(brand: dict, creator: dict) -> tuple[int, list[str]]:
     bv, cv = (brand.get("ville") or "").strip().lower(), (creator.get("ville") or "").strip().lower()
     if bv and bv == cv:
         score += 15; why.append(f"Même ville ({brand['ville']})")
-    eng = float(creator.get("engagement_rate") or 0)
-    if eng >= 1:
-        score += min(20, round(eng / 5 * 20)); why.append(f"Engagement {eng:.1f} %")
+    # Engagement : Instagram (par abonné, 5 % = 20 points) ou TikTok (par vue, 12 % = 20 points), le meilleur des deux
+    eng, tt = float(creator.get("engagement_rate") or 0), float(creator.get("tiktok_engagement") or 0)
+    pts_ig = min(20, round(eng / 5 * 20)) if eng >= 1 else 0
+    pts_tt = min(20, round(tt / 12 * 20)) if tt >= 2 else 0
+    if pts_ig or pts_tt:
+        score += max(pts_ig, pts_tt)
+        why.append((f"Engagement {eng:.1f} %" if pts_ig >= pts_tt else f"Engagement TikTok {tt:.1f} %").replace(".", ","))
     if (creator.get("partenariats_count") or 0) > 0:
         score += 10; why.append("A déjà fait des partenariats")
     handle = (brand.get("instagram_handle") or "").lower()
@@ -41,7 +45,7 @@ def match_score(brand: dict, creator: dict) -> tuple[int, list[str]]:
         score += 10; why.append("A déjà cité la marque")
     if creator.get("email"):
         score += 5; why.append("Joignable par email")
-    if (creator.get("avg_views") or 0) >= 5000:
+    if max(creator.get("avg_views") or 0, creator.get("tiktok_avg_views") or 0) >= 5000:
         score += 5; why.append("Bonne audience vidéo")
     if creator.get("status") == "registered":
         score += 5; why.append("Déjà inscrit sur Fitted")
@@ -164,7 +168,12 @@ def pitch(brand: dict, creator: dict) -> dict:
     mois = date.today().month
     moment = next((t for m, t in moments if m > mois), moments[0][1] if moments else "")
 
-    handle = f"@{creator['instagram_handle']}"
+    # Créateur TikTok sans compte Instagram : on parle de TikTok (compte, chiffres et format)
+    tiktok_only = not creator.get("instagram_handle") and bool(creator.get("tiktok_handle"))
+    handle = f"@{creator['tiktok_handle']} (TikTok)" if tiktok_only else creator_label(creator)
+    if tiktok_only:
+        fmt = fmt.replace("un Reel", "une vidéo TikTok").replace("des Reels", "des vidéos TikTok").replace("en Reel", "en vidéo TikTok")
+        argument = argument.replace("sur Instagram", "sur TikTok")
     first = ((creator.get("nom") or "").split() or [""])[0]
     c_prenom = first.title() if first.isalpha() and 2 <= len(first) <= 15 else ""
     facts = []
@@ -174,6 +183,12 @@ def pitch(brand: dict, creator: dict) -> dict:
         facts.append(f"{float(creator['engagement_rate']):.1f} % d'engagement".replace(".", ","))
     if (creator.get("avg_views") or 0) >= 1000:
         facts.append(f"environ {_n(creator['avg_views'])} vues par vidéo")
+    if creator.get("tiktok_followers") and (tiktok_only or not creator.get("followers")):
+        facts.append(f"{_n(creator['tiktok_followers'])} abonnés sur TikTok")
+    if tiktok_only and float(creator.get("tiktok_engagement") or 0) > 0:
+        facts.append(f"{float(creator['tiktok_engagement']):.1f} % d'engagement sur ses vidéos".replace(".", ","))
+    if tiktok_only and (creator.get("tiktok_avg_views") or 0) >= 1000:
+        facts.append(f"environ {_n(creator['tiktok_avg_views'])} vues par vidéo")
     b_handle = (brand.get("instagram_handle") or "").lower()
     partners = [m for m in (creator.get("marques_partenaires") or []) if m.lower() != b_handle][:2]
     deja_cite = bool(b_handle) and b_handle in [m.lower() for m in (creator.get("marques_partenaires") or [])]
@@ -276,7 +291,7 @@ def create_match(body: MatchCreate):
         [str(body.brand_id), str(body.creator_id), score, body.note])
     if not row:
         raise HTTPException(409, "Ce match existe déjà")
-    log("brand", brand["id"], "match", f"Match proposé avec @{creator['instagram_handle']} ({score}/100)")
+    log("brand", brand["id"], "match", f"Match proposé avec {creator_label(creator)} ({score}/100)")
     log("creator", creator["id"], "match", f"Match proposé avec {brand['nom']} ({score}/100)")
     return row
 

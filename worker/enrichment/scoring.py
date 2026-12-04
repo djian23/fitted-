@@ -2,8 +2,13 @@
 
 Marque    : joignable (30) · boutique en ligne (20) · publicité Meta (20) · audience Instagram (12) · profil (18)
             + citée par des créateurs (jusqu'à 12) + signaux repérés (jusqu'à 10), plafonné à 100
-Créateur  : taille micro (15) · engagement (25) · vues (10) · joignable (15) · partenariats (10)
-            · actif (15) · France (5) · niche (5) + signaux repérés (jusqu'à 10), plafonné à 100
+Créateur  : audience (taille micro 15 · engagement 25 · vues 10 · actif 10 · régularité 5)
+            + joignable (15 avec un email, sinon 4 avec un site ou un lien en bio) · partenariats (10) · France (5) · niche (5)
+            + signaux repérés (jusqu'à 10), plafonné à 100.
+            La partie audience est calculée pour Instagram et pour TikTok, et la meilleure des deux compte :
+            un créateur TikTok seul est noté sur ses chiffres TikTok, un créateur présent sur les deux réseaux
+            sur son meilleur réseau. TikTok : engagement = médiane (j'aime + commentaires + partages) / vues,
+            25 points dès 10 % ; vues moyennes ≥ 50 % des abonnés → 10, ≥ 15 % → 5 (voir creator_score_base).
 Quand l'IA a analysé la fiche, son avis compte pour 40 % du score.
 """
 import logging

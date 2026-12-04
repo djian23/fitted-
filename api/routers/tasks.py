@@ -27,7 +27,7 @@ class TaskUpdate(BaseModel):
 @router.get("")
 def list_tasks(done: bool = Query(False)):
     rows = fetchall(f"""
-        SELECT t.*, b.nom AS brand_nom, c.instagram_handle AS creator_handle
+        SELECT t.*, b.nom AS brand_nom, COALESCE(c.instagram_handle, c.tiktok_handle || ' · TikTok') AS creator_handle
         FROM tasks t LEFT JOIN brands b ON b.id = t.brand_id LEFT JOIN creators c ON c.id = t.creator_id
         WHERE t.done_at IS {'NOT NULL' if done else 'NULL'}
         ORDER BY {'t.done_at DESC' if done else 't.due_date, t.created_at'} LIMIT 300""")

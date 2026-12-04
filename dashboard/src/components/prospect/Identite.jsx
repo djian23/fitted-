@@ -48,10 +48,11 @@ export function IdentityCard({ kind, p, contacts = [] }) {
   const legal = kind === 'brand' && (has(p.raison_sociale) || has(p.siren))
 
   const rows = [
-    (site || (kind === 'creator' && p.instagram_handle) || place) && (
+    (site || (kind === 'creator' && (p.instagram_handle || p.tiktok_handle)) || place) && (
       <p key="web" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         {site && <ExtLink href={webUrl(site)}>{webLabel(site)}</ExtLink>}
-        {kind === 'creator' && <ExtLink href={instaUrl(p.instagram_handle)}>@{p.instagram_handle}</ExtLink>}
+        {kind === 'creator' && p.instagram_handle && <ExtLink href={instaUrl(p.instagram_handle)}>@{p.instagram_handle}</ExtLink>}
+        {kind === 'creator' && !p.instagram_handle && p.tiktok_handle && <ExtLink href={tiktokUrl(p.tiktok_handle)}>@{p.tiktok_handle} · TikTok</ExtLink>}
         {kind === 'creator' && has(p.nom) && <span className="text-tx">{p.nom}</span>}
         {place && <span className="text-tx2">{place}</span>}
       </p>

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 import contract_lib as cl
 import contract_templates as tpl
-from crm import get_prospect
+from crm import creator_label, get_prospect
 from db import cursor, execute, fetchall, fetchone
 
 router = APIRouter()
@@ -170,7 +170,7 @@ def summary():
 
 LIST_SQL = """
 SELECT c.id, c.titre, c.kind, c.status, c.brand_id, c.creator_id, c.match_id, c.created_at, c.updated_at,
-       c.sent_at, c.signed_at, c.expires_at, b.nom AS brand_nom, cr.instagram_handle AS creator_handle,
+       c.sent_at, c.signed_at, c.expires_at, b.nom AS brand_nom, COALESCE(cr.instagram_handle, cr.tiktok_handle || ' · TikTok') AS creator_handle,
        CASE WHEN c.status = 'draft' THEN jsonb_array_length(c.parties)
             ELSE (SELECT COUNT(*) FROM contract_signers s WHERE s.contract_id = c.id) END AS signers_total,
        (SELECT COUNT(*) FROM contract_signers s WHERE s.contract_id = c.id AND s.status = 'signed') AS signers_signed,
@@ -202,7 +202,7 @@ def realised(year: Optional[int] = Query(None, ge=2000, le=2100)):
     where = " AND ".join(cond)
     rows = fetchall(f"""
         SELECT c.id, c.titre, c.kind, c.signed_at, c.sent_at, c.brand_id, c.creator_id,
-               b.nom AS brand_nom, b.domaine AS brand_domaine, cr.instagram_handle AS creator_handle,
+               b.nom AS brand_nom, b.domaine AS brand_domaine, COALESCE(cr.instagram_handle, cr.tiktok_handle || ' · TikTok') AS creator_handle,
                {AMOUNT_SQL} AS montant, {COMMISSION_SQL} AS commission_pct,
                ROUND(EXTRACT(EPOCH FROM (c.signed_at - c.sent_at)) / 86400.0, 1) AS jours_pour_signer
         FROM contracts c LEFT JOIN brands b ON b.id = c.brand_id LEFT JOIN creators cr ON cr.id = c.creator_id
@@ -245,8 +245,8 @@ def list_contracts(status: Optional[str] = Query(None), q: Optional[str] = Query
         if statuses:
             cond.append("c.status = ANY(%s)"); params.append(statuses)
     if q:
-        cond.append("(c.titre ILIKE %s OR b.nom ILIKE %s OR cr.instagram_handle ILIKE %s OR cr.nom ILIKE %s)")
-        params += [f"%{q.strip()}%"] * 4
+        cond.append("(c.titre ILIKE %s OR b.nom ILIKE %s OR cr.instagram_handle ILIKE %s OR cr.tiktok_handle ILIKE %s OR cr.nom ILIKE %s)")
+        params += [f"%{q.strip()}%"] * 5
     for col, v in (("brand_id", brand_id), ("creator_id", creator_id), ("match_id", match_id)):
         if v:
             cond.append(f"c.{col} = %s"); params.append(str(v))
@@ -259,7 +259,7 @@ def detail(cid) -> dict:
     if not c:
         raise HTTPException(404, "Contrat introuvable")
     c["brand"] = fetchone("SELECT id, nom, status, secteur FROM brands WHERE id = %s", [str(c["brand_id"])]) if c["brand_id"] else None
-    c["creator"] = (fetchone("SELECT id, nom, instagram_handle, status, niche FROM creators WHERE id = %s", [str(c["creator_id"])])
+    c["creator"] = (fetchone("SELECT id, nom, instagram_handle, tiktok_handle, status, niche FROM creators WHERE id = %s", [str(c["creator_id"])])
                     if c["creator_id"] else None)
     c["match"] = fetchone("SELECT id, status FROM matches WHERE id = %s", [str(c["match_id"])]) if c["match_id"] else None
     c["template"] = (fetchone("SELECT id, titre, kind, slug FROM contract_templates WHERE id = %s", [str(c["template_id"])])
@@ -338,7 +338,7 @@ def create_contract(body: ContractCreate):
     ident = cl.identity()
     values = cl.proposed_values(cl.variables_in(t["body"]), brand, creator, ident)
     parties = _parties_for(list(t["signers"]), brand, creator, ident)
-    who = " × ".join(x for x in [brand["nom"] if brand else None, f"@{creator['instagram_handle']}" if creator else None] if x)
+    who = " × ".join(x for x in [brand["nom"] if brand else None, creator_label(creator) if creator else None] if x)
     titre = f"{t['titre']} · {who}"[:200]
     with cursor() as cur:
         cur.execute("INSERT INTO contracts (template_id, kind, brand_id, creator_id, match_id, titre, body, variables, parties) "

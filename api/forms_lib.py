@@ -709,6 +709,12 @@ def _apply_fields(cur, form: dict, kind: str, p: dict, answers: dict) -> tuple[l
                 continue
         if m == "instagram_handle" and kind == "creator":
             continue                                 # c'est l'identifiant de la fiche : jamais changé
+        if m == "tiktok_handle" and kind == "creator" and not p.get("tiktok_handle"):
+            cur.execute("SELECT 1 FROM creators WHERE lower(tiktok_handle) = %s AND id <> %s", [value.lower(), str(p["id"])])
+            if cur.fetchone():
+                applied.append({"field": m, "label": labels[m][0], "value": text, "status": "conservé",
+                                "current": "compte TikTok déjà sur une autre fiche"})
+                continue
         offer(m, value, text, labels[m][0])
     if updates:
         sets = ", ".join(f"{k} = %s" for k in updates)

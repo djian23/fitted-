@@ -4,6 +4,7 @@ import { api, notifyChanged } from '../api'
 import { useProspect } from '../components/prospect-context'
 import { WhatsAppTaskLink } from '../components/prospect/Identite'
 import { Alert, DomainChip, Field, Kpi, Modal, Page, PageHeader, Seg, Spinner, StatusBadge, fmtDate, fmtInt, fmtNum, timeAgo, useDebounced, useOnChanged } from '../components/ui'
+import { creatorLabel } from '../lib/tiktok.js'
 
 /* ───────── Dates (les échéances sont des jours, sans heure) ───────── */
 const pad = (n) => String(n).padStart(2, '0')
@@ -385,7 +386,7 @@ function ProspectPicker({ value, onChange }) {
     )
   }
 
-  const name = (p) => (kind === 'brand' ? p.nom : `@${p.instagram_handle}`)
+  const name = (p) => (kind === 'brand' ? p.nom : creatorLabel(p))
   return (
     <div className="space-y-2">
       <span className="label block">Pour qui ?</span>
@@ -393,7 +394,7 @@ function ProspectPicker({ value, onChange }) {
         <Seg value={kind} onChange={setKind} options={[['brand', 'Marque'], ['creator', 'Créateur']]} label="Type de prospect" className="self-start shrink-0" />
         <input
           type="search" className="input" value={query} onChange={e => setQuery(e.target.value)}
-          placeholder={kind === 'brand' ? 'Nom, site ou ville de la marque' : 'Compte Instagram, nom ou ville'} aria-label="Chercher un prospect"
+          placeholder={kind === 'brand' ? 'Nom, site ou ville de la marque' : 'Compte Instagram ou TikTok, nom ou ville'} aria-label="Chercher un prospect"
         />
       </div>
 

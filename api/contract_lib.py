@@ -139,7 +139,10 @@ def proposed_values(keys: list[str], brand: dict | None, creator: dict | None, i
         "marque.site": b.get("domaine"), "marque.representant": rep,
         "marque.email": b.get("email_decideur") or b.get("email_contact"),
         "createur.nom": c.get("nom"),
-        "createur.handle": c.get("instagram_handle"), "createur.email": c.get("email"),
+        # créateur TikTok sans compte Instagram : son compte TikTok
+        "createur.handle": c.get("instagram_handle") or c.get("tiktok_handle"),
+        "createur.reseau": ("Instagram" if c.get("instagram_handle") else "TikTok" if c.get("tiktok_handle") else None),
+        "createur.email": c.get("email"),
         "montant": _fmt_num(b.get("montant_estime")), "commission": _fmt_num(b.get("commission_pct")),
         "date_debut": _fmt_date(b.get("signature_prevue")) if b.get("signature_prevue") else _fmt_date(date.today()),
         **{f"fitted.{k}": v for k, v in ident.items()},
@@ -204,6 +207,11 @@ def ensure_templates():
             cur.execute("INSERT INTO contract_templates (slug, kind, titre, description, body, signers) "
                         "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (slug) DO NOTHING",
                         [t["slug"], t["kind"], t["titre"], t["description"], t["body"], t["signers"]])
+        # Modèles fournis avant la source TikTok : « compte Instagram @{{createur.handle}} » devient
+        # « compte {{createur.reseau}} @{{createur.handle}} » (seule cette phrase change, le reste est conservé)
+        cur.execute("UPDATE contract_templates SET body = replace(body, 'compte Instagram @{{createur.handle}}', "
+                    "'compte {{createur.reseau}} @{{createur.handle}}') "
+                    "WHERE body LIKE '%%compte Instagram @{{createur.handle}}%%'")
 
 
 # ── Journal et emails ─────────────────────────────────────────────────────────

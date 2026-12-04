@@ -19,9 +19,11 @@ import os
 import re
 import smtplib
 import socket
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 
 import httpx
 
@@ -78,7 +80,16 @@ class TransientError(MailError):
         self.minutes, self.per_recipient = minutes, per_recipient
 
 
-def load_config() -> dict | None:
+def load_config(account_id=None) -> dict | None:
+    """Configuration d'envoi : la boîte demandée (account_id), sinon la boîte par défaut (table mail_accounts),
+    sinon l'ancien réglage unique « mail », sinon les variables Railway. Une boîte venue de mail_accounts porte
+    « account_id » : sa pause, sa limite, son nom d'expéditeur et sa signature lui sont propres."""
+    from outreach import accounts
+    if account_id:
+        return accounts.config(accounts.get(account_id))
+    default = accounts.default_config()
+    if default:
+        return default
     public, secret = get_setting("mail")
     if public.get("mode") and public.get("email"):
         cfg = {**public, **secret}
@@ -97,8 +108,27 @@ def load_config() -> dict | None:
 
 # ── État de la boîte d'envoi (pause après un blocage, alerte si déconnectée) ──
 # Réglage « mail_health » : {state: ok|quota|auth|blocked|network, message, at, paused_until}
+# Plusieurs boîtes : pendant qu'on travaille avec l'une d'elles (using_account), son état est dans mail_accounts.health.
+
+CURRENT_ACCOUNT: ContextVar[str | None] = ContextVar("mail_account", default=None)
+
+
+@contextmanager
+def using_account(cfg: dict | None):
+    """Les pauses posées ou lues dans ce bloc concernent la boîte de cfg (si elle vient de mail_accounts)."""
+    token = CURRENT_ACCOUNT.set((cfg or {}).get("account_id"))
+    try:
+        yield
+    finally:
+        CURRENT_ACCOUNT.reset(token)
+
 
 def mail_health() -> dict:
+    aid = CURRENT_ACCOUNT.get()
+    if aid:
+        from database import fetchone
+        row = fetchone("SELECT health FROM mail_accounts WHERE id = %s", [aid])
+        return dict((row or {}).get("health") or {})
     return get_setting("mail_health")[0]
 
 
@@ -110,9 +140,15 @@ def set_mail_health(state: str, message: str = "", minutes: int | None = None):
     data = {"state": state, "message": message[:300], "at": now.isoformat()}
     if minutes:
         data["paused_until"] = (now + timedelta(minutes=minutes)).isoformat()
-    set_setting("mail_health", data, {})
+    aid = CURRENT_ACCOUNT.get()
+    if aid:
+        import json
+        from database import execute
+        execute("UPDATE mail_accounts SET health = %s::jsonb WHERE id = %s", [json.dumps(data), aid])
+    else:
+        set_setting("mail_health", data, {})
     if state != "ok":
-        logger.error(f"Envois d'emails suspendus ({state}) : {message}")
+        logger.error(f"Envois d'emails suspendus ({state}){f' [{aid}]' if aid else ''} : {message}")
 
 
 def mail_paused() -> str | None:
@@ -224,6 +260,7 @@ def parse_raw(raw: bytes, thread_ref: str | None = None) -> dict:
             or str(msg.get("Precedence", "")).lower() in ("auto_reply", "bulk", "junk")
             or any(low_subject.startswith(k) for k in AUTO_SUBJECT))
     refs = ID_RE.findall(f"{msg.get('In-Reply-To', '')} {msg.get('References', '')}")
+    extra = _mailbox_fields(msg, text)
     status = recipient = None
     if bounce:
         status, recipient = _dsn(msg)
@@ -237,7 +274,44 @@ def parse_raw(raw: bytes, thread_ref: str | None = None) -> dict:
         "from_email": addr.lower(), "from_name": name, "subject": subject[:300],
         "text": (text or "").strip()[:6000], "auto": auto and not bounce, "bounce": bounce,
         "bounce_status": status, "bounce_recipient": recipient,
-        "thread_ref": thread_ref,
+        "thread_ref": thread_ref, **extra,
+    }
+
+
+def _header(msg, name: str) -> str:
+    try:
+        return str(msg.get(name, "") or "")
+    except Exception:                             # en-tête mal formé : on l'ignore plutôt que de perdre l'email
+        return ""
+
+
+def _mailbox_fields(msg, text: str) -> dict:
+    """Ce dont la boîte mail du CRM a besoin en plus : date, destinataires, en-têtes de liste, pièces jointes."""
+    received = None
+    try:
+        received = parsedate_to_datetime(_header(msg, "Date"))
+        if received and received.tzinfo is None:
+            received = received.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError, IndexError):
+        received = None
+    files = []
+    try:
+        for part in msg.iter_attachments():
+            if len(files) >= 20:
+                break
+            payload = part.get_payload(decode=True) or b""
+            files.append({"name": (part.get_filename() or "sans nom")[:200], "size": len(payload),
+                          "type": part.get_content_type()})
+    except Exception:
+        pass
+    addrs = lambda h: [a.lower() for _, a in getaddresses([_header(msg, h)]) if a][:30]
+    return {
+        "date": received, "to": addrs("To"), "cc": addrs("Cc"),
+        "in_reply_to": (ID_RE.findall(_header(msg, "In-Reply-To")) or [None])[0],
+        "list_unsubscribe": bool(_header(msg, "List-Unsubscribe")), "list_id": _header(msg, "List-Id")[:200] or None,
+        "precedence": _header(msg, "Precedence").strip().lower() or None,
+        "auto_submitted": _header(msg, "Auto-Submitted").strip().lower() or None,
+        "full_text": (text or "").strip()[:20000], "attachments": files,
     }
 
 
@@ -479,8 +553,10 @@ class GoogleMailer:
                         if seen is not None:
                             seen.add(key)
                         continue
-                    out.append({**parse_raw(base64.urlsafe_b64decode(full["raw"] + "=="),
-                                            thread_ref=full.get("threadId")), "key": key})
+                    mail = parse_raw(base64.urlsafe_b64decode(full["raw"] + "=="), thread_ref=full.get("threadId"))
+                    if str(full.get("internalDate") or "").isdigit():      # date de réception chez Gmail
+                        mail["date"] = datetime.fromtimestamp(int(full["internalDate"]) / 1000, tz=timezone.utc)
+                    out.append({**mail, "key": key})
                     if seen is not None:
                         seen.add(key)
                 token = listing.get("nextPageToken")

@@ -47,7 +47,7 @@ export default function StartPicker({ kind, onKind, onPick }) {
         <div className="relative flex-1 min-w-0">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="absolute left-3 top-1/2 -translate-y-1/2 text-tx3 pointer-events-none" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input className="input !pl-9" type="search" value={query} onChange={e => setQuery(e.target.value)}
-            placeholder={kind === 'brand' ? 'Nom de la marque, site, ville…' : 'Compte Instagram, nom, ville…'}
+            placeholder={kind === 'brand' ? 'Nom de la marque, site, ville…' : 'Compte Instagram ou TikTok, nom, ville…'}
             aria-label={kind === 'brand' ? 'Chercher une marque' : 'Chercher un créateur'} />
         </div>
       </div>

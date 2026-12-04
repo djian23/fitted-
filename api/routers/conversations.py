@@ -22,14 +22,14 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from crm import KINDS, get_prospect, log, set_status
+from crm import KINDS, creator_label, get_prospect, log, set_status
 from db import execute, fetchall, fetchone, get_setting, is_demo
 
 router = APIRouter()
 
 Kind = Literal["brand", "creator"]
 STATES = ["to_handle", "waiting", "scheduled", "snoozed", "done"]
-CHANNELS = ["email", "linkedin", "instagram_dm", "whatsapp", "form"]
+CHANNELS = ["email", "linkedin", "instagram_dm", "tiktok_dm", "whatsapp", "form"]   # tiktok_dm : envoyé à la main
 CHAT_CHANNELS = {"linkedin": "LinkedIn", "instagram_dm": "Instagram", "whatsapp": "WhatsApp"}   # par Unipile
 SENTIMENTS = ["positive", "neutral", "negative", "auto", "bounce", "none"]
 LLM_KEYS = ("groq_api_key", "gemini_api_key", "cloudflare_api_token", "sambanova_api_key", "nvidia_api_key",
@@ -174,9 +174,10 @@ def _rows(kind: str, pid=None) -> list[dict]:
                  "(z.kind = 'email' AND z.value IN (lower(p.email_contact), lower(p.email_decideur))) "
                  "OR (z.kind = 'domain' AND z.value = lower(p.domaine)) OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle))))")
     else:
-        name, sub, email = "'@' || p.instagram_handle", "p.nom", "p.email"
+        name, sub, email = "COALESCE('@' || p.instagram_handle, '@' || p.tiktok_handle || ' · TikTok')", "p.nom", "p.email"
         unsub = ("EXISTS (SELECT 1 FROM suppressions z WHERE z.reason IN ('stop', 'refus') AND ("
-                 "(z.kind = 'email' AND z.value = lower(p.email)) OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle))))")
+                 "(z.kind = 'email' AND z.value = lower(p.email)) OR (z.kind = 'instagram' AND z.value = lower(p.instagram_handle)) "
+                 "OR (z.kind = 'tiktok' AND z.value = lower(p.tiktok_handle))))")
     sql = f"""
         WITH items AS ({items}),
         agg AS (SELECT pid, MAX(at) AS last_at,
@@ -286,10 +287,15 @@ def list_conversations(
     state: Optional[str] = Query(None), channel: Optional[str] = Query(None), kind: Optional[Kind] = Query(None),
     sentiment: Optional[str] = Query(None), q: Optional[str] = Query(None, max_length=200),
     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+    account: Optional[UUID] = Query(None),                 # boîte mail : conversations passées par cette adresse
 ):
     f = {"state": state if state in STATES else None, "channel": channel if channel in CHANNELS else None,
          "kind": kind, "sentiment": sentiment if sentiment in SENTIMENTS else None, "q": (q or "").strip()}
     rows = all_conversations()
+    if account:
+        from mail_accounts_lib import conversation_keys
+        keep = conversation_keys(account)
+        rows = [r for r in rows if (r["kind"], str(r["id"])) in keep]
     found = [r for r in rows if _matches(r, f)]
     found.sort(key=lambda r: r["last"]["at"].timestamp(), reverse=True)
     found.sort(key=lambda r: r["state"] != "to_handle")
@@ -335,7 +341,7 @@ def thread(kind: str, pid) -> list[dict]:
     out = []
     for m in fetchall(
             f"""SELECT m.id, m.type, m.direction, m.status, m.subject, m.body, m.sentiment, m.step, m.error, m.handled_at,
-                       m.reply_to, m.from_email, m.to_email, m.variant, s.nom AS sequence_nom,
+                       m.reply_to, m.from_email, m.to_email, m.variant, s.nom AS sequence_nom, m.mail_account_id,
                        COALESCE(m.sent_at, m.created_at) AS at, m.created_at
                 FROM messages m LEFT JOIN sequences s ON s.id = m.sequence_id WHERE m.{col} = %s""", [str(pid)]):
         parts = split_body(m["body"])
@@ -343,7 +349,8 @@ def thread(kind: str, pid) -> list[dict]:
                     "status": m["status"], "subject": m["subject"], **parts, "sentiment": m["sentiment"],
                     "step": m["step"], "step_label": step_label(m["step"]) if m["sequence_nom"] else None,
                     "sequence": m["sequence_nom"], "error": m["error"], "handled_at": m["handled_at"],
-                    "reply_to": m["reply_to"], "variant": m.get("variant"), "at": m["at"], "_order": m["created_at"]})
+                    "reply_to": m["reply_to"], "variant": m.get("variant"), "at": m["at"], "_order": m["created_at"],
+                    "mailbox": _mailbox_of(m)})
     if _exists("activities"):
         for a in fetchall(f"SELECT id, type, body, created_at AS at FROM activities WHERE {col} = %s", [str(pid)]):
             t = NOTE_TYPES.get((a["type"] or "").lower())
@@ -418,7 +425,7 @@ def conversation(kind: Kind, pid: UUID):
     if rows:
         conv = rows[0]
     else:                                                  # fiche sans aucun échange : conversation vide
-        conv = {"kind": kind, "id": p["id"], "name": p.get("nom") if kind == "brand" else f"@{p['instagram_handle']}",
+        conv = {"kind": kind, "id": p["id"], "name": p.get("nom") if kind == "brand" else creator_label(p),
                 "subtitle": None, "status": p["status"], "state": "waiting", "snoozed_until": None, "next": None,
                 "sequence": None, "has_email": bool(_prospect_email(kind, p)), "channels": [], "sentiment": None,
                 "pending": 0, "pending_since": None, "count": 0, "last": None, "unsubscribed": False, "_in_body": ""}
@@ -443,6 +450,14 @@ def conversation(kind: Kind, pid: UUID):
     }
 
 
+def _mailbox_of(m: dict) -> str | None:
+    """Notre adresse concernée par cet email (boîte qui l'a envoyé ou reçu)."""
+    if m["type"] != "email":
+        return None
+    from mail_accounts_lib import account_email
+    return account_email(m.get("mail_account_id")) or (m["from_email"] if m["direction"] == "outbound" else m["to_email"])
+
+
 def _reply_block(kind: str, pid, to: str | None, target: dict | None) -> dict:
     """Canal de réponse : le fil Unipile du dernier message reçu (LinkedIn, Instagram, WhatsApp) si son compte est
     en état OK, sinon l'email. Les autres canaux possibles sont proposés dans « options »."""
@@ -453,7 +468,9 @@ def _reply_block(kind: str, pid, to: str | None, target: dict | None) -> dict:
     options = chats + ([{"channel": "email", "label": "Email", "to": to}] if to else [])
     preferred = next((o for o in chats if last_in and o["channel"] == last_in["type"]), None)
     channel = preferred["channel"] if preferred else ("email" if to else (chats[0]["channel"] if chats else None))
+    from mail_accounts_lib import account_email, reply_account
     return {"channel": channel, "to": to, "reply_to": target["id"] if target else None,
+            "from": account_email(reply_account(KINDS[kind]["col"], pid, target["id"] if target else None)),
             "subject": reply_subject(target["subject"] if target else None), "options": options,
             "reason": None if channel else "Pas d'adresse email sur cette fiche : ajoute-la pour pouvoir répondre d'ici."}
 
@@ -507,10 +524,12 @@ def reply(kind: Kind, pid: UUID, body: Reply):
             raise HTTPException(404, "Message introuvable dans cette conversation")
     target = target or _reply_target(kind, pid)
     subject = (body.subject or "").strip() or reply_subject(target["subject"] if target else None)
+    from mail_accounts_lib import reply_account                 # part de la boîte qui a reçu ou envoyé le fil
     row = execute(
-        f"INSERT INTO messages (type, direction, status, {col}, subject, body, to_email, reply_to) "
-        "VALUES ('email', 'outbound', 'queued', %s, %s, %s, %s, %s) RETURNING id, status, subject, reply_to",
-        [str(pid), subject, body.body.strip(), to, target["id"] if target else None])
+        f"INSERT INTO messages (type, direction, status, {col}, subject, body, to_email, reply_to, mail_account_id) "
+        "VALUES ('email', 'outbound', 'queued', %s, %s, %s, %s, %s, %s) RETURNING id, status, subject, reply_to, mail_account_id",
+        [str(pid), subject, body.body.strip(), to, target["id"] if target else None,
+         reply_account(col, pid, target["id"] if target else None)])
     execute(f"UPDATE conversation_state SET snoozed_until = NULL, updated_at = NOW() WHERE {col} = %s", [str(pid)])
     # la tâche « Répondre à … » / « Répondre aujourd'hui à … » est faite
     execute(f"UPDATE tasks SET done_at = NOW() WHERE {col} = %s AND done_at IS NULL AND title LIKE 'Répondre %%'", [str(pid)])

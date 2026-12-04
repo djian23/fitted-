@@ -7,6 +7,7 @@ import {
   Alert, DomainChip, Notice, Pagination, ScoreDots, Seg, StatusBadge,
   fmtDate, fmtInt, fmtNum, fmtPct, prospectName, statusLabel, useDebounced, useOnChanged,
 } from './ui'
+import { ENGAGEMENT_FORMULA, PLATFORMS, isTiktokOnly, tiktokUrl } from '../lib/tiktok.js'
 
 /* Liste de marques / créateurs partagée par les pages Prospects et Clients :
    filtres dans l'URL, chargement, tableau (grand écran) et cartes (mobile). */
@@ -36,7 +37,7 @@ export const prospectStatuses = (kind) => statusesOf(kind).filter(s => s !== CLI
 export const emailOf = (kind, p) => (kind === 'brand' ? p.email_decideur || p.email_contact : p.email)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const FILTER_KEYS = ['search', 'domaine', 'status', 'has_email', 'score_min', 'ville', 'source', 'taille', 'search_id']
+const FILTER_KEYS = ['search', 'domaine', 'status', 'has_email', 'score_min', 'ville', 'source', 'taille', 'plateforme', 'search_id']
 
 function readFilters(sp, kind, scope) {
   const get = (k) => sp.get(k) || ''
@@ -49,6 +50,7 @@ function readFilters(sp, kind, scope) {
     ville:     get('ville'),
     source:    kind === 'brand' ? get('source') : '',
     taille:    kind === 'creator' && SIZES.some(s => s.id === get('taille')) ? get('taille') : '',
+    plateforme: kind === 'creator' && PLATFORMS.some(x => x.value && x.value === get('plateforme')) ? get('plateforme') : '',
     search_id: UUID.test(get('search_id')) ? get('search_id') : '',
     sort:      SORTS[kind].some(([v]) => v === get('sort')) ? get('sort') : 'score',
     page:      Math.max(1, parseInt(get('page'), 10) || 1),
@@ -84,7 +86,7 @@ export function useProspectList(scope) {
       const next = new URLSearchParams(prev)
       if (k === 'creator') next.set('type', 'creator'); else next.delete('type')
       // ce qui n'a pas de sens pour l'autre type est retiré
-      for (const key of ['page', 'source', 'taille', 'search_id']) next.delete(key)
+      for (const key of ['page', 'source', 'taille', 'plateforme', 'search_id']) next.delete(key)
       if (!statusesOf(k).includes(next.get('status'))) next.delete('status')
       if (!SORTS[k].some(([v]) => v === next.get('sort'))) next.delete('sort')
       return next
@@ -99,7 +101,7 @@ export function useProspectList(scope) {
     return {
       scope, search: f.search, domaine: f.domaine, status: f.status, has_email: f.has_email,
       score_min: f.score_min || '', ville: f.ville, source: f.source, search_id: f.search_id,
-      followers_min: size?.min, followers_max: size?.max,
+      followers_min: size?.min, followers_max: size?.max, plateforme: f.plateforme,
     }
   }, [f, scope])
 
@@ -157,6 +159,7 @@ const IconVerified = (p) => <Svg {...p}><circle cx="12" cy="12" r="9" /><path d=
 const IconClose    = (p) => <Svg {...p}><path d="M18 6 6 18M6 6l12 12" /></Svg>
 const IconSliders  = (p) => <Svg {...p}><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4" /><circle cx="16" cy="6" r="2" /><circle cx="8" cy="12" r="2" /><circle cx="14" cy="18" r="2" /></Svg>
 const IconSort     = (p) => <Svg {...p}><path d="M12 5v14M6 13l6 6 6-6" /></Svg>
+const IconTiktok   = (p) => <Svg {...p}><path d="M14 3v11.5a3.5 3.5 0 1 1-3.5-3.5" /><path d="M14 3c.4 2.6 2.4 4.6 5 5" /></Svg>
 
 /* ───────── Sélecteur Marques / Influenceurs ───────── */
 export function KindSeg({ list }) {
@@ -285,7 +288,7 @@ export function Filters({ list, simple = false }) {
         {activeCount > 0 && <button type="button" className="btn-ghost ml-auto sm:ml-0" onClick={list.reset}>Réinitialiser</button>}
       </div>
 
-      <div className={`${open ? 'grid' : 'hidden'} sm:grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 min-[1440px]:grid-cols-6 gap-2`}>
+      <div className={`${open ? 'grid' : 'hidden'} sm:grid grid-cols-1 min-[480px]:grid-cols-2 ${kind === 'creator' ? 'lg:grid-cols-4 min-[1440px]:grid-cols-7' : 'lg:grid-cols-3 min-[1440px]:grid-cols-6'} gap-2`}>
         {domain}
         <Select label="Statut" value={f.status} onChange={v => set({ status: v })}>
           <option value="">Tous les statuts</option>
@@ -301,10 +304,15 @@ export function Filters({ list, simple = false }) {
             {['instagram', 'google_maps', 'meta_ads', 'registre', 'linkedin', 'manuel'].map(s => <option key={s} value={s}>{SOURCE_LABELS[s]}</option>)}
           </Select>
         ) : (
-          <Select label="Taille d’audience" value={f.taille} onChange={v => set({ taille: v })}>
-            <option value="">Toutes les tailles</option>
-            {SIZES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
-          </Select>
+          <>
+            <Select label="Plateforme" value={f.plateforme} onChange={v => set({ plateforme: v })}>
+              {PLATFORMS.map(x => <option key={x.value} value={x.value}>{x.label}{x.value && facets.creator?.plateformes?.[x.value] != null ? ` (${facets.creator.plateformes[x.value]})` : ''}</option>)}
+            </Select>
+            <Select label="Taille d’audience" value={f.taille} onChange={v => set({ taille: v })}>
+              <option value="">Toutes les tailles</option>
+              {SIZES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </Select>
+          </>
         )}
         <Select label="Score minimum" value={f.score_min || ''} onChange={v => set({ score_min: Number(v) })}>
           <option value="">Tous les scores</option>
@@ -387,6 +395,22 @@ function Activity({ p }) {
     : null
 }
 
+/** Chiffres d'audience affichés : Instagram, ou TikTok pour un créateur TikTok sans Instagram. */
+function audience(p) {
+  if (isTiktokOnly(p)) {
+    return { followers: p.tiktok_followers, engagement: p.tiktok_engagement, views: p.tiktok_avg_views, tiktok: true }
+  }
+  return { followers: p.followers, engagement: p.engagement_rate, views: p.avg_views, tiktok: false }
+}
+
+/** Activité TikTok : dernière vidéo, ou alerte si plus de 60 jours. */
+function TiktokActivity({ p }) {
+  if (!p.tiktok_last_post_at) return null
+  const idle = Date.now() - new Date(p.tiktok_last_post_at) > 60 * 86_400_000
+  return idle ? <span className="text-amber">Inactif depuis {fmtDate(p.tiktok_last_post_at)}</span>
+    : <span>Dernière vidéo {fmtDate(p.tiktok_last_post_at)}</span>
+}
+
 const decideur = (p) => [p.prenom_decideur, p.nom_decideur].filter(Boolean).join(' ')
 const partners = (p) => (p.marques_partenaires || []).join(', ')
 
@@ -395,10 +419,18 @@ function CreatorHandle({ p, className }) {
     <span className="inline-flex items-center gap-1.5 min-w-0">
       <NameButton kind="creator" p={p} className={className} />
       {p.est_verifie && <span className="text-blue-l shrink-0" title="Compte vérifié"><IconVerified /><span className="sr-only">Compte vérifié</span></span>}
-      <a
-        href={`https://instagram.com/${p.instagram_handle}`} target="_blank" rel="noreferrer"
-        className="shrink-0 p-2 -m-2 text-tx3 hover:text-white" title="Voir le compte Instagram" aria-label={`Voir le compte Instagram de @${p.instagram_handle}`}
-      ><IconInsta /></a>
+      {p.instagram_handle && (
+        <a
+          href={`https://instagram.com/${p.instagram_handle}`} target="_blank" rel="noreferrer"
+          className="shrink-0 p-2 -m-2 text-tx3 hover:text-white" title="Voir le compte Instagram" aria-label={`Voir le compte Instagram de @${p.instagram_handle}`}
+        ><IconInsta /></a>
+      )}
+      {p.tiktok_handle && (
+        <a
+          href={tiktokUrl(p)} target="_blank" rel="noreferrer"
+          className="shrink-0 p-2 -m-2 text-tx3 hover:text-white" title="Voir le compte TikTok" aria-label={`Voir le compte TikTok de @${p.tiktok_handle}`}
+        ><IconTiktok /></a>
+      )}
     </span>
   )
 }
@@ -521,6 +553,7 @@ function BrandRow({ p, client }) {
 
 function CreatorRow({ p, client }) {
   const count = p.partenariats_count || 0
+  const a = audience(p)
   return (
     <>
       <td className={`${TD} min-w-[165px] xl:min-w-[200px] max-w-[280px]`}>
@@ -531,11 +564,16 @@ function CreatorRow({ p, client }) {
           {count > 0 ? <>{count} partenariat{count > 1 ? 's' : ''}{partners(p) && ` : ${partners(p)}`}</> : 'Aucun partenariat repéré'}
         </div>
       </td>
-      <td className={`${TD} text-right font-mono tabular-nums text-tx`}>{fmtNum(p.followers)}</td>
+      <td className={`${TD} text-right font-mono tabular-nums text-tx`}>
+        {fmtNum(a.followers)}
+        {a.tiktok && <div className={`${SUB} font-sans`}>TikTok</div>}
+        {!a.tiktok && p.tiktok_followers != null && <div className={`${SUB} whitespace-nowrap`}>TikTok {fmtNum(p.tiktok_followers)}</div>}
+      </td>
       <td className={`${TD} whitespace-nowrap tabular-nums`}>
-        <span className="font-mono text-tx">{fmtPct(p.engagement_rate)}</span>
-        {p.avg_views != null && <div className={SUB}>{fmtNum(p.avg_views)} vues moy.</div>}
-        <div className={SUB}><Activity p={p} /></div>
+        <span className="font-mono text-tx" title={a.tiktok ? ENGAGEMENT_FORMULA : undefined}>{fmtPct(a.engagement)}</span>
+        {a.views != null && <div className={SUB}>{fmtNum(a.views)} vues moy.</div>}
+        {!a.tiktok && p.tiktok_engagement != null && <div className={SUB} title={ENGAGEMENT_FORMULA}>TikTok {fmtPct(p.tiktok_engagement)}</div>}
+        <div className={`${SUB} ${a.tiktok ? 'whitespace-normal max-w-[8.5rem]' : ''}`}>{a.tiktok ? <TiktokActivity p={p} /> : <Activity p={p} />}</div>
       </td>
       <td className={TD}>
         <DomainChip slug={p.niche} />
@@ -670,6 +708,7 @@ function Card({ kind, p, client, selection }) {
   const email = emailOf(kind, p)
   const who = brand ? decideur(p) : ''
   const count = p.partenariats_count || 0
+  const a = audience(p)
   return (
     <li className={`card p-4 ${checked ? '!border-blue/60 bg-blue/[0.06]' : ''}`}>
       <div className="flex items-start gap-3">
@@ -696,9 +735,9 @@ function Card({ kind, p, client, selection }) {
 
       {!brand && (
         <div className="mt-3 grid grid-cols-3 gap-2">
-          <Stat value={fmtNum(p.followers)} label="abonnés" />
-          <Stat value={fmtPct(p.engagement_rate)} label="engagement" />
-          <Stat value={fmtNum(p.avg_views)} label="vues moy." />
+          <Stat value={fmtNum(a.followers)} label={a.tiktok ? 'abonnés TikTok' : 'abonnés'} />
+          <Stat value={fmtPct(a.engagement)} label={a.tiktok ? 'engag. TikTok' : 'engagement'} />
+          <Stat value={fmtNum(a.views)} label="vues moy." />
         </div>
       )}
 
@@ -731,7 +770,14 @@ function Card({ kind, p, client, selection }) {
               {count > 0 ? <><span className="font-mono tabular-nums text-tx">{count}</span>{partners(p) && <><Dot />{partners(p)}</>}</> : <span className="text-tx3">Aucun repéré</span>}
             </Info>
             {(p.posts_par_semaine != null || p.dernier_post_at) && <Info label="Activité"><Activity p={p} /></Info>}
-            {p.tiktok_handle && <Info label="TikTok"><span className="text-tx">@{p.tiktok_handle}</span></Info>}
+            {a.tiktok && p.tiktok_last_post_at && <Info label="Activité"><TiktokActivity p={p} /></Info>}
+            {p.tiktok_handle && (
+              <Info label="TikTok">
+                <a href={tiktokUrl(p)} target="_blank" rel="noreferrer" className="link">@{p.tiktok_handle}</a>
+                {!a.tiktok && p.tiktok_followers != null && <span className="tabular-nums"><Dot />{fmtNum(p.tiktok_followers)} abonnés</span>}
+                {!a.tiktok && p.tiktok_engagement != null && <span className="tabular-nums"><Dot />{fmtPct(p.tiktok_engagement)}</span>}
+              </Info>
+            )}
             {p.source_tag && <Info label="Hashtag"><span className="font-mono text-xs">{p.source_tag}</span></Info>}
           </>
         )}

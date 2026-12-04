@@ -188,22 +188,29 @@ export function accroche(kind, p, label) {
   for (const [pattern, phrase] of CREATOR_SIGNALS) {
     if (signaux.some(s => pattern.test(s))) return phrase
   }
+  // Créateur TikTok sans compte Instagram connu : ses chiffres et sa plateforme sont ceux de TikTok
+  const tiktokOnly = !String(p.instagram_handle || '').trim() && Boolean(String(p.tiktok_handle || '').trim())
   const engagement = num(p.engagement_rate)
-  if (engagement >= 3) {
+  if (engagement >= 3 && !tiktokOnly) {
     const taux = (Math.floor(engagement * 10 + 0.5) / 10).toFixed(1).replace('.', ',')
     return `J'ai remarqué que ta communauté réagit beaucoup à tes publications, avec ${taux} % d'engagement`
   }
-  const rythme = num(p.posts_par_semaine)
+  const ttEngagement = num(p.tiktok_engagement)   // médiane (j'aime + commentaires + partages) / vues
+  if (ttEngagement >= 5) {
+    const taux = (Math.floor(ttEngagement * 10 + 0.5) / 10).toFixed(1).replace('.', ',')
+    return `J'ai remarqué que tes vidéos TikTok font beaucoup réagir, avec ${taux} % d'engagement sur tes dernières vidéos`
+  }
+  const rythme = num(tiktokOnly ? p.tiktok_posts_semaine : p.posts_par_semaine)
   if (rythme >= 2) {
     const n = Math.floor(rythme + 0.5)
     return n >= 7 ? "J'ai vu que tu publies presque tous les jours" : `J'ai vu que tu publies environ ${n} fois par semaine`
   }
-  if (num(p.part_reels) >= 60) return "J'ai vu que la plupart de tes dernières publications sont des Reels"
+  if (num(p.part_reels) >= 60 && !tiktokOnly) return "J'ai vu que la plupart de tes dernières publications sont des Reels"
   for (const raw of p.hashtags || []) {
     const tag = String(raw || '').trim().replace(/^#+/, '').toLowerCase()
     if (/^[\p{L}\p{N}_]{4,30}$/u.test(tag) && !GENERIC_TAGS.has(fold(tag))) return `J'ai découvert tes publications autour de #${tag}`
   }
-  const contenu = `J'ai découvert ton contenu ${(label || '').toLowerCase()} sur Instagram`.split(/\s+/).filter(Boolean).join(' ')
+  const contenu = `J'ai découvert ton contenu ${(label || '').toLowerCase()} sur ${tiktokOnly ? 'TikTok' : 'Instagram'}`.split(/\s+/).filter(Boolean).join(' ')
   const ville = String(p.ville || '').trim()
   return ville ? `${contenu}, et j'ai vu que tu es à ${ville}` : contenu
 }
@@ -228,8 +235,8 @@ export function variablesOf(kind, p) {
     ? first[0].toUpperCase() + first.slice(1).toLowerCase() : ''
   return {
     prenom, nom: p.nom, marque: '', domaine: label.toLowerCase(), accroche: hook, ville: p.ville, site: p.website,
-    handle: `@${p.instagram_handle}`,
-    abonnes: p.followers ? String(p.followers).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : '',
+    handle: (p.instagram_handle || p.tiktok_handle) ? `@${p.instagram_handle || p.tiktok_handle}` : '',
+    abonnes: (p.followers || p.tiktok_followers) ? String(p.followers || p.tiktok_followers).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : '',
     lien_formulaire: FORM_LINK_SAMPLE,
   }
 }

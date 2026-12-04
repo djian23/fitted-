@@ -29,20 +29,24 @@ KINDS = {
                    "signature_prevue", "motif_perte", "source", "created_at"],
     },
     "creator": {
-        "table": "creators", "col": "creator_id", "domain": "niche", "label": "instagram_handle",
+        "table": "creators", "col": "creator_id", "domain": "niche", "label": "COALESCE(instagram_handle, tiktok_handle)",
         "email": "email",
         "statuses": ["discovered", "qualified", "contacted", "replied", "registered", "lost"],
-        "search": ["instagram_handle", "nom", "email", "bio", "ville"],
+        "search": ["instagram_handle", "tiktok_handle", "nom", "email", "bio", "ville"],
         "editable": ["nom", "niche", "ville", "email", "telephone", "website", "status", "followers", "tiktok_handle", "youtube_url",
-                     "motif_perte", "whatsapp"],
-        "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC", "nom": "instagram_handle",
-                  "followers": "followers DESC NULLS LAST", "engagement": "engagement_rate DESC NULLS LAST",
+                     "motif_perte", "whatsapp", "tiktok_followers", "tiktok_engagement", "tiktok_avg_views"],
+        # tri : un créateur TikTok seul est classé sur son pseudo et ses chiffres TikTok
+        "sorts": {"score": "score DESC, created_at DESC", "recent": "created_at DESC",
+                  "nom": "lower(COALESCE(instagram_handle, tiktok_handle))",
+                  "followers": "GREATEST(followers, tiktok_followers) DESC NULLS LAST",
+                  "engagement": "GREATEST(engagement_rate, tiktok_engagement) DESC NULLS LAST",
                   "domaine": "niche NULLS LAST, score DESC"},
         "export": ["instagram_handle", "nom", "niche", "status", "score", "followers", "engagement_rate", "avg_views",
                    "avg_likes", "avg_comments", "partenariats_count", "marques_partenaires", "email", "telephone", "website",
                    "tiktok_handle", "youtube_url", "liens", "posts_par_semaine", "part_reels", "dernier_post_at", "hashtags",
-                   "whatsapp", "whatsapp_source",
-                   "categorie", "ville", "pays", "bio", "created_at"],
+                   "whatsapp", "whatsapp_source", "tiktok_url", "tiktok_followers", "tiktok_engagement", "tiktok_avg_views",
+                   "tiktok_videos", "tiktok_last_post_at",
+                   "categorie", "ville", "pays", "bio", "source", "created_at"],
     },
 }
 
@@ -54,6 +58,21 @@ PROBA_SQL = ("COALESCE(probabilite, CASE status WHEN 'contacted' THEN 5 WHEN 're
 CLOSED = ("replied", "meeting", "signed", "registered", "lost")
 STATUS_FR = {"discovered": "Découvert", "qualified": "Qualifié", "contacted": "Contacté", "replied": "Répondu",
              "meeting": "RDV", "signed": "Signé", "registered": "Inscrit", "lost": "Perdu"}
+
+
+def creator_label(p: dict | None) -> str:
+    """Compte principal d'un créateur : « @lea » (Instagram) ou « @lea · TikTok » (créateur TikTok sans Instagram).
+    Copie : worker/database.py (creator_label) et dashboard/src/lib/tiktok.js (creatorLabel)."""
+    p = p or {}
+    if p.get("instagram_handle"):
+        return f"@{p['instagram_handle']}"
+    if p.get("tiktok_handle"):
+        return f"@{p['tiktok_handle']} · TikTok"
+    return "le créateur"
+
+
+def prospect_name(kind: str, p: dict | None) -> str:
+    return ((p or {}).get("nom") or "la marque") if kind == "brand" else creator_label(p)
 
 
 def kind_of(kind: str) -> dict:

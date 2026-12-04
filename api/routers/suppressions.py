@@ -1,4 +1,4 @@
-"""Liste d'exclusion permanente : adresses, domaines, comptes Instagram, profils LinkedIn et numéros WhatsApp
+"""Liste d'exclusion permanente : adresses, domaines, comptes Instagram et TikTok, profils LinkedIn et numéros WhatsApp
 à ne plus jamais contacter.
 Alimentée automatiquement par le robot (STOP, refus, rebond définitif) et par la suppression d'une fiche ;
 consultable et modifiable à la main depuis Réglages."""
@@ -13,8 +13,8 @@ from db import count, execute, fetchall, fetchone
 
 router = APIRouter()
 
-KINDS = ("email", "domain", "instagram", "linkedin", "whatsapp")
-BASE_KINDS = ("email", "domain", "instagram")       # toujours comptés ; LinkedIn et WhatsApp seulement s'il y en a
+KINDS = ("email", "domain", "instagram", "tiktok", "linkedin", "whatsapp")
+BASE_KINDS = ("email", "domain", "instagram")       # toujours comptés ; TikTok, LinkedIn et WhatsApp seulement s'il y en a
 REASONS = ("stop", "refus", "rebond", "suppression", "manuel", "parti")
 _EMAIL_OK = re.compile(r"^[^@\s<>]+@[a-z0-9.\-]+\.[a-z]{2,24}$")
 _DOMAIN_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,24}$")
@@ -38,6 +38,9 @@ def normalize(kind: str, value: str | None) -> str | None:
     if kind == "instagram":
         v = re.sub(r"^(?:https?://)?(?:www\.)?instagram\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
         return v if _HANDLE_OK.match(v) else None
+    if kind == "tiktok":
+        v = re.sub(r"^(?:https?://)?(?:www\.|m\.)?tiktok\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
+        return v.strip(".") if _HANDLE_OK.match(v.strip(".")) else None
     if kind == "linkedin":                         # identifiant public du profil (même règle que unipile.py)
         from unipile import public_identifier
         return public_identifier(value)
@@ -51,6 +54,8 @@ def guess_kind(value: str) -> str:
     v = value.strip().lower()
     if "linkedin.com/" in v:
         return "linkedin"
+    if "tiktok.com/" in v:
+        return "tiktok"
     if v.startswith("@") or "instagram.com/" in v:
         return "instagram"
     if re.fullmatch(r"\+?[\d\s.\-()]{8,20}", v):
@@ -73,6 +78,8 @@ def suppress_prospect(kind: str, p: dict, reason: str = "suppression") -> int:
     emails = [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]
     added = sum(add("email", e, reason) for e in dict.fromkeys(e for e in emails if e))
     added += add("instagram", p.get("instagram_handle"), reason)
+    if kind == "creator":
+        added += add("tiktok", p.get("tiktok_handle"), reason)
     dom = p.get("domaine") if kind == "brand" else None
     if dom and dom.lower() not in WEBMAIL:
         added += add("domain", dom, reason)
@@ -81,7 +88,7 @@ def suppress_prospect(kind: str, p: dict, reason: str = "suppression") -> int:
 
 class NewSuppression(BaseModel):
     value: str = Field(min_length=2, max_length=200)
-    kind: Optional[str] = None                     # email | domain | instagram | linkedin | whatsapp ; deviné si absent
+    kind: Optional[str] = None                     # email | domain | instagram | tiktok | linkedin | whatsapp ; deviné si absent
     reason: str = "manuel"
 
 
@@ -91,7 +98,7 @@ def list_suppressions(search: Optional[str] = Query(None), kind: Optional[str] =
     cond, params = ["TRUE"], []
     if kind:
         if kind not in KINDS:
-            raise HTTPException(400, "Type inconnu : email, domain, instagram, linkedin ou whatsapp")
+            raise HTTPException(400, "Type inconnu : email, domain, instagram, tiktok, linkedin ou whatsapp")
         cond.append("kind = %s"); params.append(kind)
     if search and search.strip():
         cond.append("value ILIKE %s"); params.append(f"%{search.strip().lower().lstrip('@')}%")
@@ -124,13 +131,13 @@ def check(value: str = Query(..., min_length=2)):
 def create(body: NewSuppression):
     kind = body.kind or guess_kind(body.value)
     if kind not in KINDS:
-        raise HTTPException(400, "Type inconnu : email, domain, instagram, linkedin ou whatsapp")
+        raise HTTPException(400, "Type inconnu : email, domain, instagram, tiktok, linkedin ou whatsapp")
     if body.reason not in REASONS:
         raise HTTPException(400, "Motif inconnu")
     v = normalize(kind, body.value)
     if not v:
         raise HTTPException(400, {"email": "Adresse email invalide", "domain": "Domaine invalide (ex. : marque.fr)",
-                                  "instagram": "Compte Instagram invalide",
+                                  "instagram": "Compte Instagram invalide", "tiktok": "Compte TikTok invalide",
                                   "linkedin": "Profil LinkedIn invalide (ex. : https://www.linkedin.com/in/prenom-nom/)",
                                   "whatsapp": "Numéro invalide (ex. : +33 6 12 34 56 78)"}[kind])
     if kind == "domain" and v in WEBMAIL:
@@ -153,6 +160,8 @@ def _stop_sequences(kind: str, v: str) -> int:
         c = ("split_part(lower(c.email), '@', 2) = %s", [v])
     elif kind == "instagram":
         b, c = ("lower(b.instagram_handle) = %s", [v]), ("lower(c.instagram_handle) = %s", [v])
+    elif kind == "tiktok":
+        b, c = ("lower(b.tiktok_handle) = %s", [v]), ("lower(c.tiktok_handle) = %s", [v])
     elif kind == "linkedin":
         like = f"%linkedin.com/in/{v}%"
         b = ("lower(b.linkedin_url) LIKE %s OR b.id IN (SELECT brand_id FROM contacts WHERE lower(linkedin) LIKE %s)", [like, like])
@@ -184,7 +193,7 @@ REASON_LABELS = {"stop": "a répondu STOP", "refus": "a refusé", "rebond": "adr
 
 def prospect_exclusion(kind: str, p: dict) -> dict | None:
     """Première entrée de la liste d'exclusion qui vise cette fiche : ses adresses (et leur domaine), celles de ses
-    contacts, son site et son compte Instagram. Même logique que le robot (worker/outreach/sequences.py, excluded)."""
+    contacts, son site et ses comptes Instagram et TikTok. Même logique que le robot (worker/outreach/sequences.py, excluded)."""
     col = "brand_id" if kind == "brand" else "creator_id"
     emails = [p.get("email_contact"), p.get("email_decideur")] if kind == "brand" else [p.get("email")]
     emails += [r["email"] for r in fetchall(f"SELECT email FROM contacts WHERE {col} = %s AND email IS NOT NULL", [str(p["id"])])]
@@ -196,6 +205,8 @@ def prospect_exclusion(kind: str, p: dict) -> dict | None:
         pairs.append(("domain", normalize("domain", p.get("domaine"))))
     if normalize("instagram", p.get("instagram_handle")):
         pairs.append(("instagram", normalize("instagram", p.get("instagram_handle"))))
+    if kind == "creator" and normalize("tiktok", p.get("tiktok_handle")):
+        pairs.append(("tiktok", normalize("tiktok", p.get("tiktok_handle"))))
     links = [p.get("linkedin_url")] + [r["linkedin"] for r in fetchall(
         f"SELECT linkedin FROM contacts WHERE {col} = %s AND linkedin IS NOT NULL", [str(p["id"])])]
     pairs += [("linkedin", x) for x in (normalize("linkedin", u) for u in links if u) if x]

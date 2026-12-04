@@ -11,12 +11,15 @@ from db import execute, fetchall, fetchone, is_demo
 
 router = APIRouter()
 SOURCES = {"instagram", "google_maps", "meta_ads", "registre", "linkedin"}
+CREATOR_SOURCES = ("instagram", "tiktok")         # créateurs : Instagram (HikerAPI) et/ou TikTok (Apify)
 HEADCOUNTS = {"1-10", "11-50", "51-200", "201-500", "501-1000"}     # source LinkedIn : tranches d'effectif
 
 
 class SearchOptions(BaseModel):
     effectif: list[str] = Field(default_factory=list, max_length=5)
     decideurs: bool = False                     # source LinkedIn : chercher aussi les décideurs des marques trouvées
+    pays: Optional[Literal["FR", "all"]] = None  # source TikTok : France seulement (par défaut) ou tous pays
+    actif_jours: Optional[int] = Field(None, ge=7, le=365)   # source TikTok : dernière vidéo il y a moins de N jours
 
 
 class SearchCreate(BaseModel):
@@ -34,6 +37,14 @@ class SearchCreate(BaseModel):
 
 class SearchUpdate(BaseModel):
     recurrente: bool
+
+
+def apify_ready() -> bool:
+    """Jeton Apify enregistré dans Réglages (ou connu du robot par sa variable d'environnement)."""
+    from db import get_setting
+    _, keys = get_setting("integrations")
+    worker, _ = get_setting("worker_status")
+    return bool(keys.get("apify_api_token") or (worker.get("keys") or {}).get("apify_api_token"))
 
 
 def slugify(text: str) -> str:
@@ -56,13 +67,18 @@ def create_search(body: SearchCreate):
         fmin, fmax = body.followers_min or 5_000, body.followers_max or 100_000
         if fmin >= fmax:
             raise HTTPException(400, "La tranche d'abonnés est invalide")
-        sources = ["instagram"]
+        sources = [s for s in CREATOR_SOURCES if s in body.sources] or ["instagram"]
     else:
         fmin = fmax = None
         sources = [s for s in body.sources if s in SOURCES] or ["registre"]
     options = {}
     if body.options and "linkedin" in sources:
         options = {"effectif": [h for h in body.options.effectif if h in HEADCOUNTS], "decideurs": body.options.decideurs}
+    if body.target == "creator" and "tiktok" in sources:
+        o = body.options or SearchOptions()
+        options = {"pays": o.pays or "FR", "actif_jours": o.actif_jours or 60}
+        if not is_demo() and not apify_ready():
+            raise HTTPException(400, "Source TikTok : ajoute d'abord ton jeton Apify (Réglages → Outils de recherche)")
     if "linkedin" in sources:
         from routers.unipile import linkedin_ready
         if not is_demo() and not linkedin_ready():

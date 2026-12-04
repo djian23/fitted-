@@ -171,10 +171,14 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
         "days": days, **extra,
         "brands": brands, "creators": creators,
         "email": email_stats(period, params),
-        "dms_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'instagram_dm' AND {period}", params),
+        # DMs : Instagram (robot) et TikTok (envoyés à la main depuis l'appli, puis notés dans le CRM)
+        "dms_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type IN ('instagram_dm', 'tiktok_dm') "
+                          f"AND {period}", params),
+        "tiktok_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'tiktok_dm' AND {period}", params),
         "whatsapp_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type = 'whatsapp' AND {period}", params),
-        # quota d'envoi du robot : les messages WhatsApp, envoyés à la main, n'en font pas partie
-        "sent_today": count("SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'sent' AND type <> 'whatsapp' "
+        # quota d'envoi du robot : les messages WhatsApp et TikTok, envoyés à la main, n'en font pas partie
+        "sent_today": count("SELECT COUNT(*) FROM messages WHERE direction = 'outbound' AND status = 'sent' "
+                            "AND type NOT IN ('whatsapp', 'tiktok_dm') "
                             "AND sent_at::date = CURRENT_DATE"),
         "tasks_due": count("SELECT COUNT(*) FROM tasks WHERE done_at IS NULL AND due_date <= CURRENT_DATE"),
         "unread_positive": count(f"SELECT COUNT(*) FROM messages m WHERE {TO_HANDLE} AND m.sentiment = 'positive'"),
@@ -185,14 +189,15 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
     }
 
 
-TOOLS = {"instagram_createurs": "Instagram · créateurs", "instagram": "Instagram · marques",
+TOOLS = {"instagram_createurs": "Instagram · créateurs", "tiktok_createurs": "TikTok · créateurs", "instagram": "Instagram · marques",
          "google_maps": "Google Maps", "meta_ads": "Meta Ad Library", "registre": "Registre des sociétés",
          "manuel": "Ajout manuel"}
 UNION = """
     SELECT created_at, COALESCE(source, 'manuel') AS tool, status,
            COALESCE(email_decideur, email_contact) IS NOT NULL AS has_email FROM brands
     UNION ALL
-    SELECT created_at, 'instagram_createurs', status, email IS NOT NULL FROM creators
+    SELECT created_at, CASE WHEN source = 'tiktok' THEN 'tiktok_createurs' ELSE 'instagram_createurs' END, status,
+           email IS NOT NULL FROM creators
 """
 
 

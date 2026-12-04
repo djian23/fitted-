@@ -6,6 +6,7 @@ import { Alert, CopyButton, Modal, Notice, Seg, Spinner, timeAgo, useOnChanged }
 import { missingIn, renderContract, variablesIn } from './markdown'
 import SignaturePad from './SignaturePad'
 import { ContractBadge, DOC_CLS, KIND, LegalNote, Progress, ROLE, fmtDateTime } from './shared'
+import { creatorLabel } from '../../lib/tiktok.js'
 
 const EVENT = {
   created: 'Contrat créé', sent: 'Envoyé pour signature', viewed: 'Contrat consulté', otp_sent: 'Code envoyé par email',
@@ -62,7 +63,7 @@ function Header({ c }) {
       <h1 className="text-xl sm:text-[26px] font-extrabold text-white tracking-tight leading-tight break-words">{c.titre}</h1>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {c.brand && <button type="button" className="link" onClick={() => open('brand', c.brand.id)}>{c.brand.nom}</button>}
-        {c.creator && <button type="button" className="link" onClick={() => open('creator', c.creator.id)}>@{c.creator.instagram_handle}</button>}
+        {c.creator && <button type="button" className="link" onClick={() => open('creator', c.creator.id)}>{creatorLabel(c.creator)}</button>}
         {c.match && <span className="text-tx3">Lié à un match</span>}
       </div>
     </div>

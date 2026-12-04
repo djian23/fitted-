@@ -12,12 +12,13 @@ import MessagingSection from '../components/settings/MessagingSection'
 const SECTIONS = [['mail', 'Boîte mail', 'Mail'], ['messageries', 'Messageries (Unipile)', 'DM'], ['outils', 'Outils de recherche', 'Outils'], ['automatisations', 'Automatisations', 'Auto'], ['exclusions', 'Liste d’exclusion', 'Exclus'], ['acces', 'Accès', 'Accès']]
 const IDS = SECTIONS.map(s => s[0])
 
-// Retour de la connexion Google : /settings?mail=ok|refuse|expire|erreur
+// Retour de la connexion Google : /settings?mail=ok|refuse|expire|erreur|autre
 const MAIL_RETURN = {
   ok:     ['success', 'Gmail est connecté : tes emails partent maintenant de ta boîte.'],
   refuse: ['error', 'Connexion refusée : tu as annulé, ou Google n’a pas reçu ton autorisation. Clique à nouveau sur « Connecter Gmail » et accepte les deux autorisations.'],
   expire: ['warn', 'Le lien a expiré : il faut terminer la connexion en moins de 15 minutes. Clique à nouveau sur « Connecter Gmail ».'],
   erreur: ['error', 'Google n’a pas pu terminer la connexion. Vérifie l’identifiant client, le code secret et l’adresse de redirection, puis réessaie.'],
+  autre:  ['warn', 'Tu t’es connecté avec une autre adresse que celle de la boîte à reconnecter : rien n’a changé. Reconnecte-toi avec la bonne adresse, ou ajoute-la comme nouvelle boîte.'],
 }
 
 export default function Settings() {
@@ -131,11 +132,13 @@ function Overview({ settings }) {
   const { mail, worker, secrets_ready: ready } = settings
   const pauses = settings.pauses || {}
   const envMail = !mail.connected && worker.online && worker.mail
+  const boxes = (settings.mail_accounts || []).filter(a => a.connected).length
   const until = (p) => new Date(p.until).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
   const sending = !worker.online ? ['red', 'À l’arrêt', 'Le robot est hors ligne : rien ne part.']
-    : pauses.mail ? ['red', 'En pause', `Reprise ${until(pauses.mail)}.`]
+    : pauses.mail && (pauses.mail_accounts?.length || 1) >= Math.max(boxes, 1) ? ['red', 'En pause', `Reprise ${until(pauses.mail)}.`]
+    : pauses.mail ? ['amber', 'En partie', `${pauses.mail_accounts.length} boîte${pauses.mail_accounts.length > 1 ? 's' : ''} en pause, les autres envoient.`]
     : !(mail.connected || worker.mail) ? ['amber', 'En attente', 'Connecte une boîte mail pour démarrer.']
-    : ['green', 'Prêts', `Du lundi au vendredi, de 9 h à 18 h. ${mail.daily_limit} emails par jour au plus.`]
+    : ['green', 'Prêts', `Du lundi au vendredi, de 9 h à 18 h. ${boxes > 1 ? 'Chaque boîte a sa limite par jour.' : `${mail.daily_limit} emails par jour au plus.`}`]
 
   return (
     <div className="space-y-3">
@@ -147,12 +150,12 @@ function Overview({ settings }) {
           {' '}(une longue phrase secrète de ton choix), puis recharge cette page.
         </Alert>
       )}
-      {pauses.mail && (
-        <Alert tone="error">
-          <b className="font-bold">Envois d’emails en pause jusqu’à {until(pauses.mail)}.</b>{' '}
-          {pauses.mail.message} Les prospects ne sont pas pénalisés : les envois reprennent tout seuls.
+      {(pauses.mail_accounts?.length ? pauses.mail_accounts : pauses.mail ? [pauses.mail] : []).map(p => (
+        <Alert key={p.email || 'mail'} tone="error">
+          <b className="font-bold">Envois d’emails{p.email ? ` depuis ${p.email}` : ''} en pause jusqu’à {until(p)}.</b>{' '}
+          {p.message} Les prospects ne sont pas pénalisés : les envois reprennent tout seuls.
         </Alert>
-      )}
+      ))}
       {(pauses.unipile || []).map(p => (
         <Alert key={`${p.provider}-${p.name}`} tone={p.state === 'reconnect' ? 'error' : 'warn'}>
           <b className="font-bold">{p.state === 'reconnect' ? 'Compte à reconnecter' : 'Compte en pause'}{p.name ? ` (${p.name})` : ''}.</b>{' '}
@@ -168,7 +171,7 @@ function Overview({ settings }) {
       <div className="grid gap-3 lg:grid-cols-3">
         <Tile label="Boîte mail" tone={mail.connected ? 'green' : envMail ? 'blue' : 'amber'}
           state={mail.connected ? 'Connectée' : envMail ? 'Via Railway' : 'Non connectée'}>
-          {mail.connected ? <span className="break-all">{mail.email}</span>
+          {mail.connected ? <span className="break-all">{mail.email}{boxes > 1 ? ` et ${boxes - 1} autre${boxes > 2 ? 's' : ''}` : ''}</span>
             : envMail ? 'Définie dans les variables Railway.' : 'Aucun email ne peut partir.'}
         </Tile>
         <Tile label="Robot" tone={worker.online ? 'green' : 'red'} state={worker.online ? 'En ligne' : 'Hors ligne'}>

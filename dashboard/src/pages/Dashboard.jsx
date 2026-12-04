@@ -264,7 +264,8 @@ function Emails({ stats, period, mailConnected }) {
 
       {(stats.whatsapp_sent > 0 || stats.dms_sent > 0) && (
         <p className="text-xs text-tx3">
-          Hors email sur la période : {[stats.dms_sent > 0 && plural(stats.dms_sent, 'DM Instagram', 'DM Instagram'),
+          Hors email sur la période : {[stats.dms_sent - (stats.tiktok_sent || 0) > 0 && plural(stats.dms_sent - (stats.tiktok_sent || 0), 'DM Instagram', 'DM Instagram'),
+            stats.tiktok_sent > 0 && `${plural(stats.tiktok_sent, 'DM TikTok', 'DM TikTok')} envoyé${stats.tiktok_sent > 1 ? 's' : ''} à la main`,
             stats.whatsapp_sent > 0 && `${plural(stats.whatsapp_sent, 'message WhatsApp', 'messages WhatsApp')} envoyé${stats.whatsapp_sent > 1 ? 's' : ''} à la main`].filter(Boolean).join(' · ')}.
         </p>
       )}

@@ -3,6 +3,7 @@ import EmailComposer from '../EmailComposer'
 import { useProspect } from '../prospect-context'
 import { CopyButton, prospectName } from '../ui'
 import { emailOf } from './shared'
+import { tiktokUrl } from '../../lib/tiktok.js'
 
 // Affichage seulement : pas de « ? », « : » ou « % » seul en début de ligne, pas de nombre coupé (le texte copié et envoyé reste celui de l'API).
 const nbsp = (text) => text.replace(/ ([?!:;%])/g, '\u00A0$1').replace(/(\d) (?=\d{3}\b)/g, '$1\u00A0')
@@ -51,6 +52,7 @@ function PitchPanel({ kind, prospect, message }) {
         <p className="text-xs text-tx3 leading-relaxed">
           Pas d’adresse email pour {SIDES[kind].who} : l’envoi est désactivé. Copie le message
           {prospect.instagram_handle && <> et envoie-le en <a className="link" href={`https://instagram.com/${prospect.instagram_handle}`} target="_blank" rel="noreferrer">message privé Instagram</a></>}
+          {!prospect.instagram_handle && prospect.tiktok_handle && <> et envoie-le en <a className="link" href={tiktokUrl(prospect)} target="_blank" rel="noreferrer">message privé TikTok</a></>}
           , ou <button type="button" className="link" onClick={() => open(kind, prospect.id)}>ajoute une adresse dans sa fiche</button>.
         </p>
       )}

@@ -10,6 +10,7 @@ import { Sequences, TaskModal, Tasks, Timeline } from './prospect/Suivi'
 import { CopyIcon, Icon } from './prospect/outils'
 import { Contacts } from './prospect/Contacts'
 import { IdentityCard, WhatsAppPanel } from './prospect/Identite'
+import { TikTokBlock, TikTokPanel } from './prospect/TikTok'
 import ProspectForms from './forms/ProspectForms'
 
 /** Fiche prospect : tout ce qu'on sait d'une marque ou d'un créateur, et tout ce qu'on peut faire avec. */
@@ -100,9 +101,11 @@ export default function ProspectDrawer({ kind, id, onClose }) {
             Générer un contrat
           </button>
         </WhatsAppPanel>
+        {kind === 'creator' && <TikTokPanel p={p} exclusion={exclusion} />}
       </div>
 
       <KeyFigures kind={kind} p={p} timeline={timeline} />
+      {kind === 'creator' && <TikTokBlock p={p} />}
       <AiInsight kind={kind} p={p} />
 
       {editing

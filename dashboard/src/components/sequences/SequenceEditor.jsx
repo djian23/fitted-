@@ -27,7 +27,7 @@ const fixDelays = (steps) => steps.map((s, i) => ({ ...s, delay_days: i === 0 ? 
 
 export function blankForm(target = 'brand') {
   return { nom: '', target_type: target, canal: 'email', active: true, steps: [withKey({ delay_days: 0 })],
-           auto_enroll: false, auto_domaine: '', auto_score_min: 50 }
+           auto_enroll: false, auto_domaine: '', auto_score_min: 50, mail_account_id: '' }
 }
 export function formFromTemplate(t) {
   return { ...blankForm(t.cible), nom: t.nom, canal: t.canal, steps: fixDelays(t.steps.map(withKey)), auto_domaine: t.domaine || '' }
@@ -37,6 +37,7 @@ export function formFromSequence(s, copy = false) {
     nom: copy ? `${s.nom} (copie)`.slice(0, 120) : s.nom, target_type: s.target_type, canal: s.canal,
     active: copy ? true : Boolean(s.active), steps: fixDelays((s.steps || []).map(withKey)),
     auto_enroll: copy ? false : Boolean(s.auto_enroll), auto_domaine: s.auto_domaine || '', auto_score_min: s.auto_score_min ?? 50,
+    mail_account_id: s.mail_account_id || '',
   }
 }
 const snapshot = (f) => JSON.stringify({ ...f, steps: f.steps.map(({ _k, ...s }) => s) })
@@ -232,7 +233,10 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
   const days = stepDays(form.steps)
   const variables = useMemo(() => variablesFor(form.target_type), [form.target_type])
   const sample = useMemo(() => sampleProspect(form.target_type, domain, profile), [form.target_type, domain, profile])
-  const mail = settings?.mail
+  // Boîte d'envoi de la séquence (vide : la boîte par défaut) : son nom d'expéditeur et sa signature dans l'aperçu
+  const boxes = (settings?.mail_accounts || []).filter(a => a.connected || a.id === form.mail_account_id)
+  const box = boxes.find(a => a.id === form.mail_account_id) || boxes.find(a => a.is_default)
+  const mail = box ? { email: box.email, from_name: box.from_name, signature: box.signature } : settings?.mail
 
   const set = (patch) => setForm(f => ({ ...f, ...patch }))
   const setStep = (i, patch) => setForm(f => ({ ...f, steps: f.steps.map((s, j) => (j === i ? { ...s, ...patch } : s)) }))
@@ -281,7 +285,8 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                                                     ...(isWa(s) ? { canal: 'whatsapp', ...(s.auto && isBrand ? { auto: true } : {}) } : {}),
                                                     ...(s.canal === 'linkedin' ? { canal: 'linkedin' } : {}),
                                                     ...(isLi(s, form) && s.accept_days ? { accept_days: Math.min(30, Math.max(1, parseInt(s.accept_days, 10) || ACCEPT_DAYS)) } : {}) }))
-    const common = { nom: form.nom.trim(), steps, auto_domaine: form.auto_domaine || null, auto_score_min: form.auto_score_min }
+    const common = { nom: form.nom.trim(), steps, auto_domaine: form.auto_domaine || null, auto_score_min: form.auto_score_min,
+                     mail_account_id: isEmail ? form.mail_account_id || null : null }
     try {
       if (editing) {
         await api.updateSequence(sequence.id, { ...common, auto_enroll: form.auto_enroll, active: form.active })
@@ -372,6 +377,14 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                     : isEmail ? 'Les créateurs peuvent être contactés par email ou par message privé Instagram.'
                       : 'Les DM partent depuis le compte Instagram connecté dans Réglages (Unipile ou compte d’envoi), sans objet ni signature.'}
               </p>
+              {isEmail && boxes.length > 1 && (
+                <Field label="Boîte d’envoi" hint="Les emails partent de cette boîte, avec sa signature et sa limite par jour. Les réponses arrivent dans la même inbox.">
+                  <select className="select" value={form.mail_account_id} onChange={e => set({ mail_account_id: e.target.value })}>
+                    <option value="">Boîte par défaut ({boxes.find(a => a.is_default)?.email || 'aucune'})</option>
+                    {boxes.map(a => <option key={a.id} value={a.id}>{a.label ? `${a.label} · ` : ''}{a.email}{a.connected ? '' : ' (déconnectée)'}</option>)}
+                  </select>
+                </Field>
+              )}
               <div className="flex items-center justify-between gap-4 rounded-xl border border-white/8 bg-s2 px-3.5 py-2">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-white">{form.active ? (editing ? 'Active' : 'Active dès l’enregistrement') : 'En pause'}</p>

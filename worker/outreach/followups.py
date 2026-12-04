@@ -13,7 +13,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 from calendar_fr import at_paris, business_hours_between, next_business_day, paris_today
-from database import execute, fetchall, fetchone, log_activity, save_message
+from database import creator_label, execute, fetchall, fetchone, log_activity, save_message
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +93,7 @@ def _set_snooze(kind: str, pid, until: datetime):
 def _name(kind: str, pid) -> str:
     if kind == "brand":
         return (fetchone("SELECT nom FROM brands WHERE id = %s", [pid]) or {}).get("nom") or "la marque"
-    h = (fetchone("SELECT instagram_handle FROM creators WHERE id = %s", [pid]) or {}).get("instagram_handle")
-    return f"@{h}" if h else "le créateur"
+    return creator_label(fetchone("SELECT instagram_handle, tiktok_handle FROM creators WHERE id = %s", [pid]))
 
 
 def schedule_later(kind: str, pid, when: date) -> str:

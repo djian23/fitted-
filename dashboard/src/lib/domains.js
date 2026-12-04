@@ -180,7 +180,7 @@ export const SOURCES = [
 ]
 export const SOURCE_LABELS = {
   instagram: 'Instagram', google_maps: 'Google Maps', meta_ads: 'Meta Ads', registre: 'Registre', linkedin: 'LinkedIn',
-  manuel: 'Manuel', instagram_createurs: 'Instagram',
+  manuel: 'Manuel', instagram_createurs: 'Instagram', tiktok: 'TikTok', tiktok_createurs: 'TikTok',
 }
 
 // Tailles de créateurs (le site Fitted cible 5 000 – 100 000 abonnés)
@@ -204,7 +204,7 @@ export const VARIABLES = [
   { key: '{accroche}', hint: 'Phrase d’ouverture propre à chaque prospect' },
   { key: '{domaine}',  hint: 'Domaine (mode, beauté…)' },
   { key: '{ville}',    hint: 'Ville' },
-  { key: '{handle}',   hint: 'Compte Instagram' },
+  { key: '{handle}',   hint: 'Compte Instagram (TikTok pour un créateur TikTok seul)' },
   { key: '{site}',     hint: 'Site web' },
   { key: '{nom}',      hint: 'Nom du contact (marque) ou nom du profil (créateur)' },
   { key: '{abonnes}',  hint: 'Nombre d’abonnés (créateurs)' },

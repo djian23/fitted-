@@ -366,6 +366,7 @@ CREATE OR REPLACE FUNCTION brand_score_base(b brands) RETURNS INTEGER LANGUAGE s
 $$;
 
 -- Créateur : taille micro (15) · engagement (25) · vues (10) · joignable (15) · partenariats (10) · actif (15) · France (5) · niche (5)
+-- (redéfinie plus bas, bloc TikTok : un créateur TikTok est noté avec ses chiffres TikTok)
 CREATE OR REPLACE FUNCTION creator_score_base(c creators) RETURNS INTEGER LANGUAGE sql STABLE AS $$
   SELECT LEAST(100,
       CASE WHEN c.followers BETWEEN 5000 AND 100000 THEN 15
@@ -802,4 +803,160 @@ ALTER TABLE searches ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}
 -- Liste d'exclusion : profils LinkedIn (identifiant public) et numéros WhatsApp (E.164) en plus
 ALTER TABLE suppressions DROP CONSTRAINT IF EXISTS suppressions_kind_check;
 ALTER TABLE suppressions ADD CONSTRAINT suppressions_kind_check
-  CHECK (kind IN ('email', 'domain', 'instagram', 'linkedin', 'whatsapp'));
+  CHECK (kind IN ('email', 'domain', 'instagram', 'linkedin', 'whatsapp', 'tiktok'));
+
+-- ── TikTok : créateurs trouvés par Apify (docs/equipe/tiktok.md) ──────────────────────────────────────
+-- Un créateur peut n'avoir qu'un compte TikTok : le compte Instagram devient facultatif (l'unicité reste),
+-- mais une fiche a toujours au moins l'un des deux comptes. Rejouable sur une base déjà remplie.
+ALTER TABLE creators ALTER COLUMN instagram_handle DROP NOT NULL;
+ALTER TABLE creators
+  ADD COLUMN IF NOT EXISTS tiktok_followers     INTEGER,
+  ADD COLUMN IF NOT EXISTS tiktok_engagement    NUMERIC(6,2),   -- % : médiane de (likes + commentaires + partages) / vues
+  ADD COLUMN IF NOT EXISTS tiktok_avg_views     INTEGER,        -- vues moyennes des dernières vidéos
+  ADD COLUMN IF NOT EXISTS tiktok_videos        INTEGER,        -- nombre de vidéos publiées sur le compte
+  ADD COLUMN IF NOT EXISTS tiktok_last_post_at  TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS tiktok_url           TEXT,
+  ADD COLUMN IF NOT EXISTS tiktok_posts_semaine NUMERIC(4,1),   -- rythme de publication sur les dernières vidéos
+  ADD COLUMN IF NOT EXISTS tiktok_checked_at    TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS source               TEXT NOT NULL DEFAULT 'instagram';   -- instagram | tiktok
+UPDATE creators SET tiktok_handle = lower(trim(both '@' from tiktok_handle))
+WHERE tiktok_handle IS NOT NULL AND tiktok_handle <> lower(trim(both '@' from tiktok_handle));
+UPDATE creators SET tiktok_handle = NULL WHERE tiktok_handle = '';
+DO $$ BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_creators_tiktok ON creators(lower(tiktok_handle)) WHERE tiktok_handle IS NOT NULL;
+EXCEPTION WHEN unique_violation THEN
+  RAISE NOTICE 'Comptes TikTok en double sur plusieurs fiches : index unique non créé';
+END $$;
+DO $$ BEGIN
+  ALTER TABLE creators ADD CONSTRAINT creators_un_compte CHECK (instagram_handle IS NOT NULL OR tiktok_handle IS NOT NULL);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE INDEX IF NOT EXISTS idx_creators_source ON creators(source);
+-- Comptes TikTok déjà examinés (évite de repayer un profil hors cible)
+CREATE TABLE IF NOT EXISTS tiktok_checked (
+  handle     TEXT PRIMARY KEY,
+  followers  INTEGER,
+  verdict    TEXT,
+  checked_at TIMESTAMPTZ DEFAULT NOW()
+);
+-- Consommation Apify par jour (heure de Paris) et par acteur : résultats facturés et coût estimé, pour le plafond journalier
+CREATE TABLE IF NOT EXISTS apify_usage (
+  day      DATE NOT NULL,
+  actor    TEXT NOT NULL,
+  runs     INTEGER NOT NULL DEFAULT 0,
+  results  INTEGER NOT NULL DEFAULT 0,
+  cost_usd NUMERIC(10,4) NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, actor)
+);
+
+-- Score d'un créateur : la partie « audience » (taille 15, engagement 25, vues 10, activité 15) est calculée avec les
+-- chiffres Instagram et avec les chiffres TikTok, et la meilleure des deux est retenue ; le reste est commun
+-- (joignable 15, partenariats 10, France 5, niche 5, signaux jusqu'à 10). Un créateur sans TikTok garde son score.
+-- TikTok : l'engagement se mesure sur les vues (souvent 5 à 10 %), d'où 2,5 points par point d'engagement (25 à 10 %) ;
+-- vues moyennes rapportées aux abonnés (10 si au moins la moitié des abonnés, 5 si au moins 15 %) ;
+-- régularité : dernière vidéo récente (10) et rythme de publication (5).
+CREATE OR REPLACE FUNCTION creator_score_base(c creators) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+  SELECT LEAST(100,
+      GREATEST(
+        -- Instagram
+          CASE WHEN c.followers BETWEEN 5000 AND 100000 THEN 15
+               WHEN c.followers BETWEEN 2000 AND 250000 THEN 8 ELSE 0 END
+        + LEAST(25, ROUND(COALESCE(c.engagement_rate, 0) * 5))
+        + CASE WHEN COALESCE(c.avg_views, 0) >= GREATEST(5000, COALESCE(c.followers, 0) * 0.3) THEN 10
+               WHEN COALESCE(c.avg_views, 0) >= 2000 THEN 5 ELSE 0 END
+        + CASE WHEN c.dernier_post_at > NOW() - interval '14 days' THEN 10
+               WHEN c.dernier_post_at > NOW() - interval '45 days' THEN 5 ELSE 0 END
+        + CASE WHEN COALESCE(c.posts_par_semaine, 0) >= 2 THEN 5 WHEN COALESCE(c.posts_par_semaine, 0) >= 1 THEN 2 ELSE 0 END,
+        -- TikTok
+          CASE WHEN c.tiktok_followers BETWEEN 5000 AND 100000 THEN 15
+               WHEN c.tiktok_followers BETWEEN 2000 AND 250000 THEN 8 ELSE 0 END
+        + LEAST(25, ROUND(COALESCE(c.tiktok_engagement, 0) * 2.5))
+        + CASE WHEN c.tiktok_avg_views IS NULL OR COALESCE(c.tiktok_followers, 0) = 0 THEN 0
+               WHEN c.tiktok_avg_views >= GREATEST(5000, c.tiktok_followers * 0.5) THEN 10
+               WHEN c.tiktok_avg_views >= GREATEST(1000, c.tiktok_followers * 0.15) THEN 5 ELSE 0 END
+        + CASE WHEN c.tiktok_last_post_at > NOW() - interval '14 days' THEN 10
+               WHEN c.tiktok_last_post_at > NOW() - interval '45 days' THEN 5 ELSE 0 END
+        + CASE WHEN COALESCE(c.tiktok_posts_semaine, 0) >= 2 THEN 5 WHEN COALESCE(c.tiktok_posts_semaine, 0) >= 1 THEN 2 ELSE 0 END)
+    + CASE WHEN c.email IS NOT NULL THEN 15
+           WHEN c.website IS NOT NULL OR c.liens IS NOT NULL THEN 4 ELSE 0 END
+    + CASE WHEN COALESCE(c.partenariats_count, 0) >= 3 THEN 10 WHEN COALESCE(c.partenariats_count, 0) > 0 THEN 6 ELSE 0 END
+    + CASE WHEN c.pays = 'FR' THEN 5 ELSE 0 END
+    + CASE WHEN c.niche IS NOT NULL THEN 5 ELSE 0 END
+    + LEAST(10, 3 * COALESCE(cardinality(c.signaux), 0)))::INTEGER
+$$;
+
+-- ── Boîte mail : plusieurs boîtes connectées et tous les emails reçus (docs/equipe/boites-mail.md) ─────────
+-- Rejouable sur une base déjà remplie. La configuration unique d'avant (réglage « mail ») devient la première
+-- boîte, par défaut ; ce réglage reste ensuite le reflet de la boîte par défaut (lu par l'ancien code).
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email           TEXT NOT NULL,
+  label           TEXT,                              -- nom de la personne ou de la boîte (« Léa », « Équipe »)
+  mode            TEXT NOT NULL CHECK (mode IN ('google', 'smtp')),
+  config          JSONB NOT NULL DEFAULT '{}',       -- serveurs SMTP / IMAP (rien de secret)
+  secret          TEXT,                              -- mot de passe ou jeton Google, chiffré (même format que settings)
+  from_name       TEXT NOT NULL DEFAULT 'Fitted',
+  signature       TEXT NOT NULL DEFAULT '',
+  daily_limit     INTEGER NOT NULL DEFAULT 40,
+  active          BOOLEAN NOT NULL DEFAULT TRUE,
+  is_default      BOOLEAN NOT NULL DEFAULT FALSE,
+  health          JSONB NOT NULL DEFAULT '{}',       -- {state, message, at, paused_until} : comme mail_health, par boîte
+  connected_at    TIMESTAMPTZ,
+  disconnected_at TIMESTAMPTZ,
+  last_poll_at    TIMESTAMPTZ,
+  last_poll_error TEXT,
+  backfilled_at   TIMESTAMPTZ,                       -- historique de 30 jours déjà relevé
+  created_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mail_accounts_email   ON mail_accounts(lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mail_accounts_default ON mail_accounts((TRUE)) WHERE is_default;
+INSERT INTO mail_accounts (email, mode, config, secret, from_name, signature, daily_limit, is_default, connected_at, health)
+SELECT lower(s.value->'public'->>'email'), s.value->'public'->>'mode',
+       (s.value->'public') - 'mode' - 'email' - 'from_name' - 'signature' - 'daily_limit' - 'connected_at',
+       s.value->>'secret', COALESCE(NULLIF(s.value->'public'->>'from_name', ''), 'Fitted'),
+       COALESCE(s.value->'public'->>'signature', ''),
+       COALESCE(NULLIF(regexp_replace(COALESCE(s.value->'public'->>'daily_limit', ''), '\D', '', 'g'), '')::int, 40),
+       NOT EXISTS (SELECT 1 FROM mail_accounts WHERE is_default),
+       CASE WHEN s.value->'public'->>'connected_at' ~ '^\d{4}-' THEN (s.value->'public'->>'connected_at')::timestamptz END,
+       COALESCE((SELECT h.value->'public' FROM settings h WHERE h.key = 'mail_health'), '{}')
+FROM settings s
+WHERE s.key = 'mail' AND s.value->'public'->>'mode' IN ('google', 'smtp')
+  AND COALESCE(s.value->'public'->>'email', '') <> ''
+  AND NOT EXISTS (SELECT 1 FROM mail_accounts a WHERE lower(a.email) = lower(s.value->'public'->>'email'));
+-- Boîte d'envoi d'une séquence (vide : la boîte par défaut) et boîte qui a envoyé ou reçu chaque email
+ALTER TABLE sequences ADD COLUMN IF NOT EXISTS mail_account_id UUID REFERENCES mail_accounts(id) ON DELETE SET NULL;
+ALTER TABLE messages  ADD COLUMN IF NOT EXISTS mail_account_id UUID REFERENCES mail_accounts(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_mail_account ON messages(mail_account_id) WHERE mail_account_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_from_email ON messages(lower(from_email)) WHERE direction = 'outbound';
+-- Tous les emails reçus, quel que soit leur type (une ligne par boîte qui l'a reçu)
+CREATE TABLE IF NOT EXISTS mailbox (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id   UUID REFERENCES mail_accounts(id) ON DELETE CASCADE,   -- vide : boîte unique d'avant (variables Railway)
+  external_id  TEXT NOT NULL,                       -- Message-ID
+  thread_ref   TEXT,                                -- fil Gmail
+  in_reply_to  TEXT,
+  refs         TEXT[] NOT NULL DEFAULT '{}',
+  from_email   TEXT,
+  from_name    TEXT,
+  to_emails    TEXT[] NOT NULL DEFAULT '{}',
+  cc_emails    TEXT[] NOT NULL DEFAULT '{}',
+  subject      TEXT,
+  body         TEXT NOT NULL DEFAULT '',            -- texte nettoyé, limité en taille
+  attachments  JSONB NOT NULL DEFAULT '[]',         -- [{name, size, type}] : noms et tailles seulement
+  received_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  category     TEXT NOT NULL DEFAULT 'autre'
+               CHECK (category IN ('prospect', 'nouveau', 'automatique', 'rejet', 'notification', 'autre')),
+  category_manual BOOLEAN NOT NULL DEFAULT FALSE,   -- changée à la main : le robot n'y touche plus
+  message_id   UUID REFERENCES messages(id) ON DELETE SET NULL,      -- email rattaché à une conversation
+  brand_id     UUID REFERENCES brands(id) ON DELETE SET NULL,
+  creator_id   UUID REFERENCES creators(id) ON DELETE SET NULL,
+  read_at      TIMESTAMPTZ,
+  archived_at  TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mailbox_account_external
+  ON mailbox((COALESCE(account_id, '00000000-0000-0000-0000-000000000000'::uuid)), external_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_received ON mailbox(received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_external ON mailbox(external_id);
+CREATE INDEX IF NOT EXISTS idx_mailbox_from     ON mailbox(lower(from_email));
+CREATE INDEX IF NOT EXISTS idx_mailbox_brand    ON mailbox(brand_id) WHERE brand_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_mailbox_creator  ON mailbox(creator_id) WHERE creator_id IS NOT NULL;

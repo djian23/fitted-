@@ -16,6 +16,7 @@ from routers import jobs, matching, messages, pipeline, prospects, searches, seq
 from routers import contacts, contracts, sign, suppressions
 from routers import form_public, forms
 from routers import conversations
+from routers import mailbox
 from routers import unipile as unipile_router
 
 app = FastAPI(title="Fitted CRM API", version="2.0.0")
@@ -100,6 +101,7 @@ for prefix, router in [
 ]:
     app.include_router(router, prefix=f"/api/{prefix}", tags=[prefix], dependencies=admin)
 app.include_router(conversations.router, prefix="/api/conversations", tags=["conversations"], dependencies=admin)
+app.include_router(mailbox.router, prefix="/api/mailbox", tags=["mailbox"], dependencies=admin)
 app.include_router(unipile_router.router, prefix="/api/unipile", tags=["unipile"], dependencies=admin)
 app.include_router(unipile_router.public_router)    # webhook et retour de connexion Unipile : en-tête ou secret vérifié
 

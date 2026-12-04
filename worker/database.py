@@ -147,6 +147,8 @@ CREATOR_REFRESH = [
 def upsert_creator(data: dict) -> tuple[dict | None, bool]:
     """Retourne (créateur, créé ?). Rafraîchit les chiffres, garde statut / niche / email connus."""
     data = {k: v for k, v in data.items() if v is not None}
+    if data.get("tiktok_handle") and data.get("instagram_handle"):
+        _link_tiktok(data)
     cols = list(data.keys())
     # un champ saisi à la main dans le CRM (champs_manuels) n'est jamais remplacé par un nouveau passage
     keep = "'{c}' = ANY(creators.champs_manuels)"
@@ -169,8 +171,44 @@ def upsert_creator(data: dict) -> tuple[dict | None, bool]:
     return row, bool(row.pop("inserted"))
 
 
+def tiktok_owner(handle: str | None, except_id=None) -> dict | None:
+    """Fiche qui porte déjà ce compte TikTok (un compte TikTok = une seule fiche)."""
+    if not handle:
+        return None
+    cond, params = "", [handle.lower().lstrip("@")]
+    if except_id:
+        cond, params = "AND id <> %s", params + [except_id]
+    return fetchone(f"SELECT id, instagram_handle FROM creators WHERE lower(tiktok_handle) = %s {cond} LIMIT 1", params)
+
+
+def _link_tiktok(data: dict) -> None:
+    """Créateur Instagram dont la bio cite un compte TikTok déjà en base : si c'est une fiche TikTok seule, elle gagne
+    ce compte Instagram (les deux fiches n'en font qu'une) ; si le compte TikTok appartient à une autre fiche
+    Instagram, il n'est pas recopié."""
+    data["tiktok_handle"] = data["tiktok_handle"].lower().lstrip("@")
+    owner = tiktok_owner(data["tiktok_handle"])
+    if not owner or (owner["instagram_handle"] or "").lower() == data["instagram_handle"].lower():
+        return
+    if owner["instagram_handle"] is None and not fetchone("SELECT 1 FROM creators WHERE instagram_handle = %s",
+                                                          [data["instagram_handle"]]):
+        execute("UPDATE creators SET instagram_handle = %s WHERE id = %s", [data["instagram_handle"], owner["id"]])
+    else:
+        data.pop("tiktok_handle")
+
+
 def update_creator(creator_id, data: dict):
     _update("creators", creator_id, data)
+
+
+def creator_label(p: dict | None) -> str:
+    """Compte principal d'un créateur, avec sa plateforme quand ce n'est pas Instagram : « @lea » ou « @lea · TikTok ».
+    Copie : api/crm.py (creator_label) et dashboard/src/lib/tiktok.js (creatorLabel)."""
+    p = p or {}
+    if p.get("instagram_handle"):
+        return f"@{p['instagram_handle']}"
+    if p.get("tiktok_handle"):
+        return f"@{p['tiktok_handle']} · TikTok"
+    return "le créateur"
 
 
 # ── Journal ───────────────────────────────────────────────────────────────────
@@ -192,7 +230,7 @@ def save_message(data: dict) -> dict | None:
 # Une adresse, un domaine ou un compte Instagram qui a dit STOP (ou dont l'adresse n'existe pas)
 # n'est plus jamais contacté, même si la fiche est supprimée puis retrouvée par une recherche.
 
-SUPPRESSION_KINDS = ("email", "domain", "instagram", "linkedin", "whatsapp")
+SUPPRESSION_KINDS = ("email", "domain", "instagram", "linkedin", "whatsapp", "tiktok")
 _EMAIL_OK = re.compile(r"^[^@\s<>]+@[a-z0-9.\-]+\.[a-z]{2,24}$")
 _DOMAIN_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*\.[a-z]{2,24}$")
 _HANDLE_OK = re.compile(r"^[a-z0-9_.]{1,30}$")
@@ -211,6 +249,9 @@ def normalize_suppression(kind: str, value: str | None) -> str | None:
         return v if _DOMAIN_OK.match(v) else None
     if kind == "instagram":
         v = re.sub(r"^(?:https?://)?(?:www\.)?instagram\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
+        return v if _HANDLE_OK.match(v) else None
+    if kind == "tiktok":
+        v = re.sub(r"^(?:https?://)?(?:www\.|m\.)?tiktok\.com/", "", v).strip("/ ").lstrip("@").split("/")[0].split("?")[0]
         return v if _HANDLE_OK.match(v) else None
     if kind == "linkedin":                       # identifiant public du profil (linkedin.com/in/<identifiant>)
         from unipile import public_identifier
@@ -237,7 +278,7 @@ def _email_domains(email: str) -> list[str]:
     return list(dict.fromkeys(d for d in (host, web_domain(host)) if d))
 
 
-def find_suppression(emails=(), domains=(), handles=(), linkedin=(), whatsapp=()) -> dict | None:
+def find_suppression(emails=(), domains=(), handles=(), linkedin=(), whatsapp=(), tiktok=()) -> dict | None:
     """Première entrée de la liste qui concerne l'une de ces adresses, l'un de ces domaines ou comptes."""
     em = [v for v in (normalize_suppression("email", e) for e in emails) if v]
     dom = []
@@ -248,20 +289,22 @@ def find_suppression(emails=(), domains=(), handles=(), linkedin=(), whatsapp=()
     ig = [v for v in (normalize_suppression("instagram", h) for h in handles) if v]
     li = [v for v in (normalize_suppression("linkedin", x) for x in linkedin) if v]
     wa = [v for v in (normalize_suppression("whatsapp", x) for x in whatsapp) if v]
-    if not (em or dom or ig or li or wa):
+    tt = [v for v in (normalize_suppression("tiktok", x) for x in tiktok) if v]
+    if not (em or dom or ig or li or wa or tt):
         return None
     return fetchone(
         "SELECT * FROM suppressions WHERE (kind = 'email' AND value = ANY(%s)) "
         "OR (kind = 'domain' AND value = ANY(%s)) OR (kind = 'instagram' AND value = ANY(%s)) "
         "OR (kind = 'linkedin' AND value = ANY(%s)) OR (kind = 'whatsapp' AND value = ANY(%s)) "
-        "ORDER BY created_at LIMIT 1", [em, list(dict.fromkeys(dom)), ig, li, wa])
+        "OR (kind = 'tiktok' AND value = ANY(%s)) "
+        "ORDER BY created_at LIMIT 1", [em, list(dict.fromkeys(dom)), ig, li, wa, tt])
 
 
 def prospect_suppression(kind: str, p: dict, email: str | None = None, linkedin=(), whatsapp=()) -> dict | None:
     """Le prospect (ou l'adresse, le profil LinkedIn, le numéro qu'on s'apprête à utiliser) est-il dans la liste d'exclusion ?"""
     domains = [p.get("domaine")] if kind == "brand" else []
     return find_suppression(emails=[email] if email else [], domains=domains, handles=[p.get("instagram_handle")],
-                            linkedin=linkedin, whatsapp=whatsapp)
+                            linkedin=linkedin, whatsapp=whatsapp, tiktok=[p.get("tiktok_handle")] if kind == "creator" else [])
 
 
 def suppress_prospect(kind: str, p: dict, reason: str, emails=(), whole: bool = True, linkedin=(), whatsapp=()) -> int:
@@ -281,6 +324,8 @@ def suppress_prospect(kind: str, p: dict, reason: str, emails=(), whole: bool = 
         added += add_suppression("email", e, reason)
     if whole:
         added += add_suppression("instagram", p.get("instagram_handle"), reason)
+        if kind == "creator":
+            added += add_suppression("tiktok", p.get("tiktok_handle"), reason)
         dom = p.get("domaine") if kind == "brand" else None
         if dom and not is_webmail(dom):
             added += add_suppression("domain", dom, reason)

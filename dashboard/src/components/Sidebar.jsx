@@ -3,6 +3,7 @@ import { NavLink } from 'react-router-dom'
 import { api, auth } from '../api'
 import { contractsApi } from '../lib/contracts-api'
 import { formsApi } from '../lib/forms-api'
+import { mailboxApi } from '../lib/mailbox-api'
 import Logo from './Logo'
 import { useOnChanged } from './ui'
 
@@ -18,7 +19,7 @@ const GROUPS = [
     { to: '/matching',  label: 'Matching',       icon: 'link' },
   ]],
   ['Échanges', [
-    { to: '/inbox',     label: 'Messages',       icon: 'inbox', badge: 'to_handle' },
+    { to: '/inbox',     label: 'Inbox',          icon: 'inbox', badge: ['to_handle', 'mail_new'] },   // conversations à traiter + emails « nouveau » non lus
     { to: '/sequences', label: 'Séquences',      icon: 'list' },
     { to: '/contracts', label: 'Contrats',       icon: 'doc', badge: 'contracts_pending' },
     { to: '/forms',     label: 'Formulaires',    icon: 'form', badge: 'forms_hot' },
@@ -31,9 +32,10 @@ const GROUPS = [
 export default function Sidebar({ open, onClose }) {
   const [counts, setCounts] = useState({})
   const load = useCallback(() => {
-    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending, forms_hot: c.forms_hot }))).catch(() => {})
+    api.stats(30).then(s => setCounts(c => ({ ...s, contracts_pending: c.contracts_pending, forms_hot: c.forms_hot, mail_new: c.mail_new }))).catch(() => {})
     contractsApi.summary().then(s => setCounts(c => ({ ...c, contracts_pending: s.pending }))).catch(() => {})
     formsApi.alerts().then(s => setCounts(c => ({ ...c, forms_hot: s.count }))).catch(() => {})
+    mailboxApi.summary().then(s => setCounts(c => ({ ...c, mail_new: s.unread_nouveau }))).catch(() => {})
   }, [])
   useEffect(() => {
     load()
@@ -60,7 +62,7 @@ export default function Sidebar({ open, onClose }) {
         {GROUPS.map(([title, links]) => (
           <div key={title} className="mb-5 space-y-0.5">
             <p className="px-3 pb-1.5 label !text-[10px]">{title}</p>
-            {links.map(l => <SideLink key={l.to} {...l} count={l.badge ? counts[l.badge] : 0} onClick={onClose} />)}
+            {links.map(l => <SideLink key={l.to} {...l} count={[].concat(l.badge || []).reduce((n, k) => n + (counts[k] || 0), 0)} onClick={onClose} />)}
           </div>
         ))}
       </nav>

@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from database import fetchall, get_key, update_brand, update_creator
+from database import fetchall, get_key, tiktok_owner, update_brand, update_creator
 from enrichment.website import MAILTO_RE, RETRY_SQL, RETRY_WHEN, SITE_DOWN, fetch, make_client, note_down
 from sources.creators import activity, media_stats, profile_links, profile_whatsapp, remember
 from sources.hiker import Hiker, HikerError
@@ -121,7 +121,7 @@ def enrich_creator_links(limit: int = 40, search_id=None, client: httpx.Client |
     if search_id:
         cond = "AND t.search_id = %s"
     creators = fetchall(
-        f"SELECT t.id, t.website, t.liens, t.whatsapp, t.champs_manuels, f.n AS site_tries FROM creators t "
+        f"SELECT t.id, t.website, t.liens, t.whatsapp, t.tiktok_handle, t.youtube_url, t.champs_manuels, f.n AS site_tries FROM creators t "
         f"{RETRY_SQL.format(col='creator_id', label=SITE_DOWN)} "
         f"WHERE t.email IS NULL AND t.enriched_at IS NULL AND {RETRY_WHEN} "
         f"AND (t.website IS NOT NULL OR t.liens IS NOT NULL) {cond} ORDER BY t.score DESC, t.created_at LIMIT %s",
@@ -150,7 +150,9 @@ def enrich_creator_links(limit: int = 40, search_id=None, client: httpx.Client |
                 email = _email_in(page)
                 found = socials(page)
                 for k in ("tiktok_handle", "youtube_url"):
-                    if found.get(k):
+                    if found.get(k) and not c.get(k) and k not in (c.get("champs_manuels") or []):
+                        if k == "tiktok_handle" and tiktok_owner(found[k], except_id=c["id"]):
+                            continue                # ce compte TikTok est déjà sur une autre fiche
                         patch.setdefault(k, found[k])
                 wa = None if c.get("whatsapp") or "whatsapp" in patch or "whatsapp" in (c.get("champs_manuels") or []) \
                     else find_whatsapp(page)

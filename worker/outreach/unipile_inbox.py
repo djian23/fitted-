@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 import database as db
 import unipile as up
-from database import execute, fetchall, fetchone, get_setting, log_activity, save_message, set_setting
+from database import creator_label, execute, fetchall, fetchone, get_setting, log_activity, save_message, set_setting
 from outreach import unipile_send as us
 
 logger = logging.getLogger(__name__)
@@ -244,7 +244,7 @@ def handle_message(ev: dict) -> tuple[str, str | None]:
         if ev.get("sender_id"):
             execute(f"UPDATE contacts SET linkedin_id = %s WHERE {col} = %s AND principal AND linkedin_id IS NULL "
                     "AND linkedin IS NOT NULL", [ev["sender_id"], p["id"]])
-    name = ev.get("sender_name") or (p.get("nom") if kind == "brand" else f"@{p.get('instagram_handle')}")
+    name = ev.get("sender_name") or (p.get("nom") if kind == "brand" else creator_label(p))
     label = f"{name} ({LABEL[channel]})"
     if not original:
         log_activity(kind, p["id"], "system", f"Premier message reçu par {LABEL[channel]} sans prise de contact de notre part")

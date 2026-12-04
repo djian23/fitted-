@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { domainLabel } from '../lib/domains'
+import { creatorLabel } from '../lib/tiktok.js'
 
 /* ───────── Statuts ───────── */
 export const STATUS = {
@@ -247,4 +248,4 @@ export function timeAgo(iso) {
   if (diff < 7 * 86_400_000) return `il y a ${Math.floor(diff / 86_400_000)} j`
   return fmtDate(iso)
 }
-export const prospectName = (kind, p) => (kind === 'brand' ? p.nom : `@${p.instagram_handle}`)
+export const prospectName = (kind, p) => (kind === 'brand' ? p.nom : creatorLabel(p))

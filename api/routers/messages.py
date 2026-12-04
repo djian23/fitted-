@@ -19,7 +19,7 @@ SELECT = f"""
     SELECT m.id, m.type, m.direction, m.status, m.subject, m.body, m.sentiment, m.step, m.error, m.handled_at,
            {TO_HANDLE} AS to_handle,
            m.brand_id, m.creator_id, m.sequence_id, COALESCE(m.sent_at, m.created_at) AS at,
-           b.nom AS brand_nom, c.instagram_handle AS creator_handle, s.nom AS sequence_nom
+           b.nom AS brand_nom, COALESCE(c.instagram_handle, c.tiktok_handle || ' · TikTok') AS creator_handle, s.nom AS sequence_nom
     FROM messages m
     LEFT JOIN brands b ON b.id = m.brand_id
     LEFT JOIN creators c ON c.id = m.creator_id

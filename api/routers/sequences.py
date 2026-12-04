@@ -29,6 +29,7 @@ class SequenceCreate(BaseModel):
     auto_enroll: bool = False
     auto_domaine: Optional[str] = None
     auto_score_min: int = Field(50, ge=0, le=100)
+    mail_account_id: Optional[UUID] = None         # boîte d'envoi (vide : la boîte par défaut)
 
 
 class SequenceUpdate(BaseModel):
@@ -38,6 +39,12 @@ class SequenceUpdate(BaseModel):
     auto_enroll: Optional[bool] = None
     auto_domaine: Optional[str] = None
     auto_score_min: Optional[int] = Field(None, ge=0, le=100)
+    mail_account_id: Optional[UUID] = None
+
+
+def _check_account(account_id):
+    if account_id and not fetchone("SELECT 1 FROM mail_accounts WHERE id = %s", [str(account_id)]):
+        raise HTTPException(400, "Boîte d'envoi inconnue")
 
 
 class Enroll(BaseModel):
@@ -99,11 +106,13 @@ def list_sequences():
 @router.post("", status_code=201)
 def create_sequence(body: SequenceCreate):
     check(body.canal, body.target_type, body.steps)
+    _check_account(body.mail_account_id)
     return execute(
-        "INSERT INTO sequences (nom, target_type, canal, steps, auto_enroll, auto_domaine, auto_score_min) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *",
+        "INSERT INTO sequences (nom, target_type, canal, steps, auto_enroll, auto_domaine, auto_score_min, mail_account_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
         [body.nom.strip(), body.target_type, body.canal, Json([s.model_dump(exclude_none=True) for s in body.steps]),
-         body.auto_enroll, body.auto_domaine or None, body.auto_score_min])
+         body.auto_enroll, body.auto_domaine or None, body.auto_score_min,
+         str(body.mail_account_id) if body.mail_account_id else None])
 
 
 @router.patch("/{seq_id}")
@@ -117,6 +126,9 @@ def update_sequence(seq_id: UUID, body: SequenceUpdate):
         data["steps"] = Json([s.model_dump(exclude_none=True) for s in body.steps])
     if "auto_domaine" in data:
         data["auto_domaine"] = data["auto_domaine"] or None
+    if "mail_account_id" in data:
+        _check_account(data["mail_account_id"])
+        data["mail_account_id"] = str(data["mail_account_id"]) if data["mail_account_id"] else None
     if not data:
         return seq
     sets = ", ".join(f"{k} = %s" for k in data)

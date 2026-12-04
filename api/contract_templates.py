@@ -24,7 +24,8 @@ CATALOG = {
     "marque.representant":   ("Marque : représentant", "Prénom et nom de la personne qui signe", None),
     "marque.email":          ("Marque : email du signataire", None, None),
     "createur.nom":          ("Créateur : nom et prénom", "Nom légal, pas le pseudo", None),
-    "createur.handle":       ("Créateur : compte Instagram", None, None),
+    "createur.handle":       ("Créateur : compte (pseudo)", "Instagram, ou TikTok pour un créateur TikTok", None),
+    "createur.reseau":       ("Créateur : réseau du compte", "Instagram ou TikTok", "Instagram"),
     "createur.adresse":      ("Créateur : adresse", "Adresse postale ou siège de sa structure", None),
     "createur.email":        ("Créateur : email", None, None),
     "formule":               ("Formule", "Ex. mandat à la campagne, ou abonnement mensuel", None),
@@ -124,7 +125,7 @@ Contrat conclu par écrit en application de l'article 8 de la loi n° 2023-451 d
 
 **{{marque.nom}}**, immatriculée sous le numéro SIREN {{marque.siren}}, dont le siège est situé {{marque.adresse}}, représentée par {{marque.representant}}, ci-après « **l'Annonceur** » ;
 
-**{{createur.nom}}**, créateur de contenu, compte Instagram @{{createur.handle}}, demeurant {{createur.adresse}}, ci-après « **le Créateur** » ;
+**{{createur.nom}}**, créateur de contenu, compte {{createur.reseau}} @{{createur.handle}}, demeurant {{createur.adresse}}, ci-après « **le Créateur** » ;
 
 **{{fitted.raison_sociale}}**, {{fitted.forme}}, immatriculée sous le numéro SIREN {{fitted.siren}}, dont le siège est situé {{fitted.adresse}}, représentée par {{fitted.representant}}, intervenant en qualité d'intermédiaire, ci-après « **Fitted** ».
 
@@ -198,7 +199,7 @@ CHARTE = """# Charte d'inscription Créateur Fitted
 
 Modèle à faire valider par un avocat avant usage.
 
-Fait le {{date}}, entre **{{fitted.raison_sociale}}** (ci-après « **Fitted** ») et **{{createur.nom}}**, compte Instagram @{{createur.handle}}, email {{createur.email}} (ci-après « **le Créateur** »).
+Fait le {{date}}, entre **{{fitted.raison_sociale}}** (ci-après « **Fitted** ») et **{{createur.nom}}**, compte {{createur.reseau}} @{{createur.handle}}, email {{createur.email}} (ci-après « **le Créateur** »).
 
 ## 1. Objet
 

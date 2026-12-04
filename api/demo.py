@@ -30,7 +30,7 @@ SETTINGS = {
              "imap_host": None, "imap_port": None, "connected_at": None, "from_name": "Fitted",
              "signature": "L'équipe Fitted\nfitted.fr", "daily_limit": 40, "connected": True},
     "google": {"client_id": "demo.apps.googleusercontent.com", "has_secret": True, "redirect_uri": ""},
-    "integrations": {**{k: True for k in ("hiker_api_key", "outscraper_api_key", "meta_access_token",
+    "integrations": {**{k: True for k in ("hiker_api_key", "apify_api_token", "outscraper_api_key", "meta_access_token",
                                           "instagram_username", "instagram_password", "openrouter_api_key",
                                           "groq_api_key", "gemini_api_key", "cloudflare_api_token", "cloudflare_account_id")},
                      **{k: False for k in ("sambanova_api_key", "nvidia_api_key", "zai_api_key")}},
@@ -72,6 +72,7 @@ SETTINGS = {
         "requests_today": 307, "calls_today": 299, "cooling": ["groq:openai/gpt-oss-120b"], "paused_until": None,
         "last_model": "qwen/qwen3.8-27b", "last_provider": "groq", "last_ok_at": None,
         "last_error": "Groq · openai/gpt-oss-120b : quota du jour atteint"},
+    "tiktok": {"daily_budget_usd": 5.0, "spent_today_usd": 1.37, "results_today": 296, "remaining_usd": 3.63},
     "demo": True,
 }
 
@@ -97,7 +98,8 @@ def _seeded_at() -> float | None:
             # Une démo créée avant l'ajout des contrats est recréée (tables manquantes)
             cur.execute("SELECT value FROM demo.settings WHERE key = 'demo_seeded_at' "
                         "AND to_regclass('demo.contract_mails') IS NOT NULL AND to_regclass('demo.form_hits') IS NOT NULL "
-                        "AND to_regclass('demo.conversation_state') IS NOT NULL AND to_regclass('demo.unipile_accounts') IS NOT NULL")
+                        "AND to_regclass('demo.conversation_state') IS NOT NULL AND to_regclass('demo.unipile_accounts') IS NOT NULL "
+                        "AND to_regclass('demo.apify_usage') IS NOT NULL AND to_regclass('demo.mailbox') IS NOT NULL")
             row = cur.fetchone()
             return float(row["value"]["ts"]) if row else None
     except Exception:
@@ -186,6 +188,22 @@ def _fake_creator(rng, domaine, ville, search_id, fmin, fmax):
                 search_id=search_id)
 
 
+def _fake_tiktok(rng, domaine, search_id, fmin, fmax):
+    """Créateur TikTok fictif (pseudo en .demo, aucun appel réseau)."""
+    first = rng.choice(FIRST)
+    handle = f"{first}.{_slug(domaine)[:8]}{rng.randint(1, 99)}.tt.demo"
+    followers = rng.randint(max(fmin or 5000, 1000), max(fmax or 100000, 2000))
+    return dict(tiktok_handle=handle, tiktok_url=f"https://www.tiktok.com/@{handle}", source="tiktok",
+                nom=f"{first.title()} (fictif)", niche=domaine, tiktok_followers=followers,
+                tiktok_videos=rng.randint(60, 400), tiktok_engagement=round(rng.uniform(3, 14), 2),
+                tiktok_avg_views=int(followers * rng.uniform(0.3, 2.5)), tiktok_posts_semaine=round(rng.uniform(1, 6), 1),
+                tiktok_last_post_at=datetime.now(timezone.utc) - timedelta(days=rng.randint(0, 40)),
+                tiktok_checked_at=datetime.now(timezone.utc), ville=rng.choice(VILLES), pays="FR",
+                email=f"{first}.tt{rng.randint(1, 99)}@mail.example" if rng.random() < 0.4 else None,
+                bio="Créatrice TikTok (profil fictif de démonstration)", source_tag=f"#{_slug(domaine)}",
+                search_id=search_id)
+
+
 def _insert(cur, table, row):
     cols = list(row)
     cur.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) "
@@ -222,8 +240,11 @@ def tick():
             rng = random.Random(str(s["id"]))
             n = min(s["max_results"], rng.randint(6, 12))
             new = 0
-            for _ in range(n):
+            srcs = s["sources"] or ["instagram"]
+            for j in range(n):
+                tiktok = s["target"] == "creator" and "tiktok" in srcs and ("instagram" not in srcs or j % 2 == 1)
                 row = (_fake_brand(rng, s["domaine"], s["ville"], s["id"]) if s["target"] == "brand"
+                       else _fake_tiktok(rng, s["domaine"], s["id"], s["followers_min"], s["followers_max"]) if tiktok
                        else _fake_creator(rng, s["domaine"], s["ville"], s["id"], s["followers_min"], s["followers_max"]))
                 if s["target"] == "brand" and "linkedin" in (s["sources"] or []):
                     slug = row["domaine"].split(".")[0]
@@ -236,7 +257,9 @@ def tick():
                     _insert(cur, "contacts", {"brand_id": bid, "nom": f"{first} Exemple", "role": rng.choice(
                         ["Fondatrice", "Directeur marketing", "Responsable partenariats"]), "principal": True,
                         "linkedin": f"https://www.linkedin.com/in/{_slug(first)}-{slug}-demo/", "source": "linkedin"})
-            details = {src: {"found": n // len(s["sources"]), "new": new // len(s["sources"])} for src in s["sources"]}
+            details = {src: {"found": n // len(srcs), "new": new // len(srcs)} for src in srcs}
+            if "tiktok" in details:                 # coût simulé, comme le rapporte la vraie recherche
+                details["tiktok"].update(resultats_apify=60 + n * 8, cout_usd=round(0.4 + n * 0.03, 2), fusionnes=0)
             cur.execute("UPDATE searches SET checked_count = %s, found_count = %s, new_count = %s, details = %s WHERE id = %s",
                         [n * 4, n, new, json.dumps(details), s["id"]])
         cur.execute("UPDATE searches SET status = 'running', started_at = NOW() WHERE status = 'pending'")
@@ -324,18 +347,24 @@ def seed(cur):
 
     searches = []
     for i, (t, d, st) in enumerate([("brand", "mode", "done"), ("creator", "beaute", "done"), ("brand", "bijoux", "done"),
-                                    ("creator", "mode", "done"), ("brand", "food", "failed"), ("creator", "sport", "done")]):
+                                    ("creator", "mode", "done"), ("brand", "food", "failed"), ("creator", "sport", "done"),
+                                    ("creator", "lifestyle", "done")]):
+        tiktok = i == 6
         searches.append(ins("searches", dict(
             target=t, domaine=d, keywords=["fabriqué en France"] if i == 0 else [], ville="Paris" if i % 2 == 0 else None,
-            sources=["instagram", "google_maps", "registre"] if t == "brand" else ["instagram"],
+            sources=["instagram", "google_maps", "registre"] if t == "brand" else ["tiktok"] if tiktok else ["instagram"],
             followers_min=5000 if t == "creator" else None, followers_max=100000 if t == "creator" else None,
             max_results=30, recurrente=(i == 1), status=st,
-            checked_count=[120, 210, 64, 135, 0, 88][i], found_count=[28, 30, 17, 22, 0, 14][i], new_count=[22, 26, 15, 18, 0, 11][i],
+            checked_count=[120, 210, 64, 135, 0, 88, 34][i], found_count=[28, 30, 17, 22, 0, 14, 12][i],
+            new_count=[22, 26, 15, 18, 0, 11, 9][i],
             details={"instagram": {"found": 12, "new": 9}, "google_maps": {"found": 10, "new": 8},
-                     "registre": {"found": 6, "new": 5}} if t == "brand" and st == "done" else {},
+                     "registre": {"found": 6, "new": 5}} if t == "brand" and st == "done" else
+                    {"tiktok": {"checked": 34, "found": 12, "new": 9, "fusionnes": 3, "candidats": 61, "resultats_apify": 347,
+                                "cout_usd": 1.37, "hashtags": ["slowliving", "routinedumatin", "viedemaman"]}} if tiktok else {},
+            options={"pays": "FR", "actif_jours": 60} if tiktok else {},
             error="Quota Outscraper atteint pour aujourd'hui (simulation)." if st == "failed" else None,
-            created_at=ago(13 - i * 2), started_at=ago(13 - i * 2),
-            finished_at=ago(13 - i * 2) + timedelta(minutes=4))))
+            created_at=ago(max(0, 13 - i * 2)), started_at=ago(max(0, 13 - i * 2)),
+            finished_at=ago(max(0, 13 - i * 2)) + timedelta(minutes=4))))
 
     bst = ["discovered"] * 7 + ["qualified"] * 9 + ["contacted"] * 8 + ["replied"] * 3 + ["meeting"] * 2 + ["signed"] * 2 + ["lost"]
     brands = []
@@ -406,6 +435,7 @@ def seed(cur):
             search_id=searches[1] if i % 2 == 0 else searches[3], last_scraped_at=ago(1), created_at=ago(i % 14, i))),
             nom=h, st=st))
 
+    _seed_tiktok(cur, creators, searches[6], ago)
     cur.execute("UPDATE brands b SET score = brand_score(b), scored_at = NOW()")
     cur.execute("UPDATE creators c SET score = creator_score(c), scored_at = NOW()")
 
@@ -471,9 +501,65 @@ def seed(cur):
     _seed_forms(cur, brands, creators, ago)
     _seed_conversations(cur, seq_b, seq_c, ago)
     _seed_unipile(cur, ago)
+    import demo_mailbox; demo_mailbox.seed(cur, now)      # boîte mail : deux boîtes, une trentaine d'emails
     import demo_history                      # un an d'historique pour les vues par mois et par année
     demo_history.seed_history(cur, now)
     rng.random()
+
+
+# ── TikTok : créateurs fictifs trouvés par la source TikTok (Apify simulé, aucun appel réseau) ─────────────
+TIKTOK_ONLY = ["mila.routine", "rose.cuisinefacile", "lina.thrift", "theo.gymtok", "anna.diy", "zoe.makeuptok",
+               "lucas.streetfood", "camille.plantes", "jade.slowmorning", "ines.bijouxtok", "emma.travelfr", "clara.cozy"]
+TT_NICHE = {"routine": "lifestyle", "cuisine": "food", "thrift": "mode", "gym": "sport", "diy": "maison",
+            "makeup": "beaute", "streetfood": "food", "plantes": "maison", "slow": "lifestyle", "bijoux": "bijoux",
+            "travel": "lifestyle", "cozy": "maison"}
+
+
+def _seed_tiktok(cur, creators, search_id, ago):
+    """Une douzaine de créateurs TikTok seuls, des chiffres TikTok sur les fiches Instagram qui citent leur TikTok
+    (comptes liés), et un message TikTok envoyé à la main."""
+    for i, c in enumerate(creators):
+        if i % 3:
+            continue                                  # fiches seedées avec un tiktok_handle (i % 3 == 0)
+        fol = [8400, 21500, 64000, 15800, 37200, 5600, 92000, 12900, 46800][(i // 3) % 9]
+        cur.execute(
+            "UPDATE creators SET tiktok_url = 'https://www.tiktok.com/@' || tiktok_handle, tiktok_followers = %s, "
+            "tiktok_videos = %s, tiktok_engagement = %s, tiktok_avg_views = %s, tiktok_posts_semaine = %s, "
+            "tiktok_last_post_at = %s, tiktok_checked_at = %s WHERE id = %s",
+            [fol, 80 + i * 7, round(4.2 + (i % 5) * 1.9, 2), int(fol * (0.4 + (i % 4) * 0.35)), round(1.5 + (i % 4), 1),
+             ago(i % 9), ago(1), c["id"]])
+    sts = ["discovered", "qualified", "qualified", "contacted", "discovered", "qualified", "replied", "discovered",
+           "qualified", "qualified", "discovered", "contacted"]
+    ids = []
+    for i, h in enumerate(TIKTOK_ONLY):
+        handle = f"{h}.demo"
+        dom = next((d for w, d in TT_NICHE.items() if w in h), "lifestyle")
+        fol = [7200, 18400, 33100, 52800, 9600, 71500, 14200, 26900, 6100, 41300, 88000, 11700][i]
+        ids.append(_insert(cur, "creators", dict(
+            tiktok_handle=handle, tiktok_url=f"https://www.tiktok.com/@{handle}", source="tiktok",
+            nom=h.split(".")[0].capitalize() + " " + ["Bernard", "Moreau", "Laurent", "Simon"][i % 4],
+            email=f"{h.replace('.', '')}@mail.example" if i % 3 == 0 else None,
+            bio=f"Vidéos {LABEL.get(dom, dom)} chaque semaine · profil fictif de démonstration",
+            website=f"https://liens.example/{h}" if i % 2 == 0 else None,
+            liens=[f"https://liens.example/{h}"] if i % 2 == 0 else None,
+            tiktok_followers=fol, tiktok_videos=90 + i * 23, tiktok_engagement=round(3.1 + (i % 6) * 2.2, 2),
+            tiktok_avg_views=int(fol * (0.35 + (i % 5) * 0.4)), tiktok_posts_semaine=round(1 + (i % 5) * 1.2, 1),
+            tiktok_last_post_at=ago([1, 3, 6, 12, 2, 20, 4, 9, 33, 5, 2, 15][i]), tiktok_checked_at=ago(1),
+            niche=dom, ville=VILLES[(i + 2) % len(VILLES)], pays="FR", status=sts[i],
+            hashtags=[f"#{dom}", "#pourtoi", "#tiktokfrance"], source_tag=f"#{dom}", source_keyword=dom,
+            search_id=search_id, last_scraped_at=ago(1), created_at=ago(i % 6, i))))
+    # Message TikTok envoyé à la main depuis l'appli, puis noté dans le CRM (bouton « Message TikTok envoyé »)
+    cur.execute("INSERT INTO messages (type, direction, status, creator_id, body, sent_at, created_at) "
+                "VALUES ('tiktok_dm', 'outbound', 'sent', %s, %s, %s, %s)",
+                [ids[11], "Salut Clara ! J'adore tes vidéos cosy. On lance des collaborations rémunérées avec des marques "
+                          "maison françaises via Fitted, ça te dit que je t'en dise plus ?", ago(1, 3), ago(1, 3)])
+    cur.execute("INSERT INTO activities (creator_id, type, body, created_at) VALUES (%s, 'tiktok', 'Message TikTok copié', %s)",
+                [ids[11], ago(1, 3)])
+    # Dépense Apify du jour (simulée) pour le plafond affiché dans Réglages
+    cur.execute("INSERT INTO apify_usage (day, actor, runs, results, cost_usd) VALUES "
+                "((NOW() AT TIME ZONE 'Europe/Paris')::date, 'clockworks~tiktok-scraper', 1, 75, 0.38), "
+                "((NOW() AT TIME ZONE 'Europe/Paris')::date, 'clockworks~tiktok-profile-scraper', 1, 221, 0.66)")
+    return ids
 
 
 # ── Identité des fiches : infos légales, réseaux, contacts, WhatsApp (tout est fictif) ──────────────────

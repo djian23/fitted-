@@ -2,13 +2,14 @@
 
 export const C = {
   blue: '#2E44FF', blueL: '#8D99FF', green: '#10B981', red: '#EF4444', amber: '#F59E0B',
-  gray: '#A3A7B4', violet: '#A78BFA', other: '#6B7080',
+  gray: '#A3A7B4', violet: '#A78BFA', pink: '#F472B6', other: '#6B7080',
   grid: 'rgba(255,255,255,0.06)', axis: 'rgba(255,255,255,0.12)', tick: '#8A8FA1',
 }
 
 // Une couleur par outil de recherche, toujours la même (elle suit l'outil, pas son rang).
 export const TOOL_COLORS = {
   instagram_createurs: C.blue,
+  tiktok_createurs: C.pink,
   instagram: C.blueL,
   google_maps: C.green,
   meta_ads: C.violet,

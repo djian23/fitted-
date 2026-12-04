@@ -242,26 +242,29 @@ def return_date(t: str, today: date | None = None) -> date | None:
 
 
 def find_original(mail: dict) -> dict | None:
+    # Seulement nos envois à une fiche : une réponse écrite depuis la boîte mail à un inconnu n'a pas de prospect.
     ids = mail["refs"] + mail["all_ids"]
     if ids:
         row = fetchone("SELECT * FROM messages WHERE direction = 'outbound' AND external_id = ANY(%s) "
-                       "ORDER BY created_at DESC LIMIT 1", [ids])
+                       "AND (brand_id IS NOT NULL OR creator_id IS NOT NULL) ORDER BY created_at DESC LIMIT 1", [ids])
         if row:
             return row
     if mail.get("thread_ref"):
         row = fetchone("SELECT * FROM messages WHERE direction = 'outbound' AND thread_ref = %s "
-                       "ORDER BY created_at DESC LIMIT 1", [mail["thread_ref"]])
+                       "AND (brand_id IS NOT NULL OR creator_id IS NOT NULL) ORDER BY created_at DESC LIMIT 1",
+                       [mail["thread_ref"]])
         if row:
             return row
     if mail.get("bounce_recipient"):
         row = fetchone("SELECT * FROM messages WHERE direction = 'outbound' AND type = 'email' AND lower(to_email) = %s "
-                       "ORDER BY created_at DESC LIMIT 1", [mail["bounce_recipient"].lower()])
+                       "AND (brand_id IS NOT NULL OR creator_id IS NOT NULL) ORDER BY created_at DESC LIMIT 1",
+                       [mail["bounce_recipient"].lower()])
         if row:
             return row
     if mail["from_email"] and not mail["bounce"]:
         return fetchone(
             "SELECT m.* FROM messages m LEFT JOIN brands b ON b.id = m.brand_id LEFT JOIN creators c ON c.id = m.creator_id "
-            "WHERE m.direction = 'outbound' AND m.type = 'email' AND "
+            "WHERE m.direction = 'outbound' AND m.type = 'email' AND (m.brand_id IS NOT NULL OR m.creator_id IS NOT NULL) AND "
             "(lower(m.to_email) = %s OR lower(b.email_contact) = %s OR lower(b.email_decideur) = %s OR lower(c.email) = %s) "
             "ORDER BY m.created_at DESC LIMIT 1", [mail["from_email"]] * 4)
     return None
@@ -389,28 +392,88 @@ def process_inbound(mail: dict, own_email: str, signature: str = "") -> bool:
 
 
 def poll_replies(mailer=None, own_email: str | None = None, signature: str = "") -> int:
-    own = mailer is None
-    if own:
+    """Relève les boîtes connectées, l'une après l'autre. Chaque email reçu est d'abord enregistré dans la boîte mail
+    du CRM (outreach/mailbox.py), puis traité comme avant : réponse de prospect, rebond, lead entrant. Un même email
+    reçu par deux boîtes n'est traité qu'une fois (Message-ID déjà enregistré dans messages)."""
+    if mailer is not None:                                    # boîte fournie (tests, appel direct)
+        return _poll_one(mailer, None, own_email or "", signature, _seen)
+    from outreach import accounts
+    configs = accounts.active_configs()
+    if not configs:                                           # ancienne boîte unique (réglage « mail » ou Railway)
         cfg = load_config()
         if not cfg:
             return 0
-        mailer, own_email, signature = get_mailer(cfg), cfg["email"], cfg.get("signature") or ""
+        mailer = get_mailer(cfg)
+        try:
+            return _poll_one(mailer, None, cfg["email"], cfg.get("signature") or "", _seen)
+        finally:
+            if hasattr(mailer, "close"):
+                mailer.close()
+    new, errors = 0, []
+    for cfg in configs:
+        mailer = get_mailer(cfg)
+        try:
+            new += _poll_one(mailer, cfg["account_id"], cfg["email"], cfg.get("signature") or "",
+                             _seen_by_account.setdefault(cfg["account_id"], set()))
+            accounts.mark_polled(cfg["account_id"])
+        except MailError as e:                                # une boîte en panne n'empêche pas de relever les autres
+            accounts.mark_polled(cfg["account_id"], str(e))
+            errors.append(e)
+        finally:
+            if hasattr(mailer, "close"):
+                mailer.close()
+    if errors and len(errors) == len(configs):
+        raise errors[0]
+    return new
+
+
+_seen_by_account: dict[str, set] = {}
+
+
+def _poll_one(mailer, account_id, own_email: str, signature: str, seen: set) -> int:
+    from outreach import mailbox
     try:
-        mails = mailer.fetch_inbound(days=3, seen=_seen)
+        own = accounts_own() | {own_email.lower()} if own_email else accounts_own()
+        days = mailbox.window(account_id, own_email)
+    except Exception:
+        logger.exception("Boîte mail : état du relevé illisible, fenêtre habituelle")
+        own, days = {own_email.lower()} if own_email else set(), mailbox.WINDOW_DAYS
+    try:
+        mails = mailer.fetch_inbound(days=days, seen=seen)
     except MailError as e:
         logger.warning(str(e))
         raise
-    finally:
-        if own and hasattr(mailer, "close"):
-            mailer.close()
     new = 0
     for m in mails:
+        sender = (m.get("from_email") or "").lower()
+        if sender and sender == own_email.lower():
+            continue                                          # nos propres envois (visibles dans « Envoyés »)
+        try:
+            mailbox.store(m, account_id, own)                 # tout email reçu, quel que soit son type
+        except Exception:
+            logger.exception(f"Email {m.get('message_id')} non enregistré dans la boîte mail")
+        if not mailbox.recent(m) or (sender in own and sender != own_email.lower()):
+            continue                                          # historique, ou email d'une de nos autres boîtes
         try:
             new += bool(process_inbound(m, own_email or "", signature))
         except Exception:
             logger.exception(f"Réponse {m.get('message_id')} non traitée : nouvel essai au prochain passage")
             if m.get("key"):
-                _seen.discard(m["key"])          # marqué « vu » seulement une fois traité
+                seen.discard(m["key"])           # marqué « vu » seulement une fois traité
+            continue
+        try:
+            mailbox.link(m, account_id)
+        except Exception:
+            logger.exception(f"Email {m.get('message_id')} non lié à sa conversation")
+    try:
+        mailbox.after_poll(days, len(mails), account_id, own_email)
+    except Exception:
+        logger.exception("Boîte mail : fin de l'historique non enregistrée")
     if new:
-        logger.info(f"{new} nouvelle(s) réponse(s)")
+        logger.info(f"{new} nouvelle(s) réponse(s)" + (f" ({own_email})" if account_id else ""))
     return new
+
+
+def accounts_own() -> set[str]:
+    from outreach import accounts
+    return accounts.own_addresses()

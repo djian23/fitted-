@@ -158,12 +158,12 @@ function BulkBar({ kind, count, busy, onEnroll, onStatus, onClear }) {
 /* ───────── Ajout à la main ───────── */
 const EMPTY = {
   brand:   { nom: '', domaine: '', secteur: '', ville: '', email_contact: '', prenom_decideur: '', nom_decideur: '', telephone: '', instagram_handle: '' },
-  creator: { instagram_handle: '', nom: '', niche: '', ville: '', email: '', followers: '', website: '' },
+  creator: { instagram_handle: '', tiktok_handle: '', nom: '', niche: '', ville: '', email: '', followers: '', website: '' },
 }
 
 // mêmes nettoyages que l'API, pour retrouver une fiche déjà existante
 const cleanDomain = (v) => v.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
-const cleanHandle = (v) => v.trim().toLowerCase().replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/^@/, '').split(/[/?]/)[0]
+const cleanHandle = (v) => v.trim().toLowerCase().replace(/^https?:\/\/(www\.)?(instagram|tiktok)\.com\//, '').replace(/^@/, '').split(/[/?]/)[0]
 
 function AddModal({ kind, onClose }) {
   const { open } = useProspect()
@@ -176,13 +176,17 @@ function AddModal({ kind, onClose }) {
   const bind = (name) => ({ value: form[name], onChange: e => setForm(f => ({ ...f, [name]: e.target.value })) })
   const handle = cleanHandle(form.instagram_handle)
   const handleOk = /^[a-z0-9_.]{2,30}$/.test(handle)
-  const missing = brand ? !form.nom.trim() : !handleOk
+  // créateur : un compte Instagram ou un compte TikTok (ou les deux)
+  const tiktok = brand ? '' : cleanHandle(form.tiktok_handle || '')
+  const tiktokOk = /^[a-z0-9_.]{2,30}$/.test(tiktok)
+  const missing = brand ? !form.nom.trim()
+    : !(handleOk || tiktokOk) || (handle && !handleOk) || (tiktok && !tiktokOk)
 
   async function submit(e) {
     e.preventDefault()
     setBusy(true); setError(''); setExisting(null)
     const data = { ...form, instagram_handle: handle }
-    if (!brand) data.followers = form.followers.replace(/\D/g, '')
+    if (!brand) { data.followers = form.followers.replace(/\D/g, ''); data.tiktok_handle = tiktok }
     try {
       const row = await api.createProspect(kind, data)
       notifyChanged()
@@ -191,10 +195,10 @@ function AddModal({ kind, onClose }) {
     } catch (err) {
       setError(err.message)
       // doublon : on propose d'ouvrir la fiche qui existe déjà
-      const key = brand ? cleanDomain(form.domaine) : handle
+      const key = brand ? cleanDomain(form.domaine) : handle || tiktok
       if (key) {
         const found = await api.prospects(kind, { search: key, limit: 20 })
-          .then(d => d.data.find(p => (brand ? (p.domaine || '').toLowerCase() : p.instagram_handle) === key))
+          .then(d => d.data.find(p => (brand ? (p.domaine || '').toLowerCase() === key : p.instagram_handle === key || p.tiktok_handle === key)))
           .catch(() => null)
         setExisting(found || null)
       }
@@ -211,7 +215,7 @@ function AddModal({ kind, onClose }) {
           <button type="button" className="btn-ghost" onClick={onClose}>Annuler</button>
           <button
             type="submit" form="add-prospect" className="btn-blue" disabled={busy || missing}
-            title={missing ? (brand ? 'Indique le nom de la marque' : 'Indique un compte Instagram valide') : undefined}
+            title={missing ? (brand ? 'Indique le nom de la marque' : 'Indique un compte Instagram ou TikTok valide') : undefined}
           >{busy ? 'Ajout…' : 'Ajouter'}</button>
         </>
       }
@@ -253,10 +257,16 @@ function AddModal({ kind, onClose }) {
         ) : (
           <>
             <Field
-              label="Compte Instagram *" className="sm:col-span-2"
+              label="Compte Instagram"
               hint={form.instagram_handle && !handleOk ? 'Le compte doit faire 2 à 30 caractères : lettres, chiffres, points ou tirets bas.' : 'Tu peux coller le @ ou le lien du profil.'}
             >
-              <input className="input" autoFocus required autoCapitalize="none" placeholder="@lea.dupont" {...bind('instagram_handle')} />
+              <input className="input" autoFocus autoCapitalize="none" placeholder="@lea.dupont" {...bind('instagram_handle')} />
+            </Field>
+            <Field
+              label="Compte TikTok"
+              hint={form.tiktok_handle && !tiktokOk ? 'Le compte doit faire 2 à 30 caractères : lettres, chiffres, points ou tirets bas.' : 'Au moins un des deux comptes.'}
+            >
+              <input className="input" autoCapitalize="none" placeholder="@lea.dupont" {...bind('tiktok_handle')} />
             </Field>
             <Field label="Nom">
               <input className="input" placeholder="Léa Dupont" {...bind('nom')} />

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../../api'
+import { accountsApi } from '../../lib/mailbox-api'
 import { Alert, CopyButton, Field, Seg, Spinner, fmtDate, timeAgo } from '../ui'
 import { ConfirmButton, Ext, SM, SaveBar, SecretInput, SectionHead, StatePill, errText, useSave } from './common'
 
@@ -15,104 +16,218 @@ const PRESETS = {
 const presetOf = (host) => Object.keys(PRESETS).find(k => k !== 'other' && PRESETS[k].smtp_host === host) || 'other'
 
 export default function MailSection({ settings, reload }) {
-  const { mail, google, worker, secrets_ready: ready } = settings
-  const [mode, setMode] = useState(mail.mode === 'smtp' ? 'smtp' : 'google')
-  const [changing, setChanging] = useState(false)
+  const { google, worker, secrets_ready: ready } = settings
+  const accounts = settings.mail_accounts || []
+  const connected = accounts.filter(a => a.connected)
+  // panneau d'ajout ouvert (null = fermé) : { account: null } pour une nouvelle boîte, { account } pour la reconnecter
+  const [panel, setPanel] = useState(null)
+  const open = panel || (accounts.length === 0 ? { account: null } : null)
 
   return (
     <div className="space-y-4">
-      <SectionHead title="Boîte mail" right={<StatePill tone={mail.connected ? 'green' : 'amber'}>{mail.connected ? 'Connectée' : 'Non connectée'}</StatePill>}>
-        Les emails partent de ta propre boîte, comme si tu les écrivais toi-même. Aucun service d’envoi extérieur :
-        tes prospects voient ton adresse et te répondent directement.
+      <SectionHead title="Boîtes mail" right={
+        <StatePill tone={connected.length ? 'green' : 'amber'}>
+          {connected.length ? `${connected.length} connectée${connected.length > 1 ? 's' : ''}` : 'Non connectée'}
+        </StatePill>
+      }>
+        Les emails partent de vos propres boîtes, comme si vous les écriviez vous-mêmes. Connecte une boîte par personne
+        ou par adresse : chacune garde sa signature et sa limite d’envoi, et tous leurs emails arrivent dans la même inbox.
       </SectionHead>
 
-      {mail.connected
-        ? <Connected mail={mail} reload={reload} changing={changing} onChange={() => setChanging(c => !c)} />
-        : worker.online && worker.mail && (
-          <Alert tone="info">
-            Le robot envoie déjà depuis une boîte définie dans les variables Railway (<code className="font-mono text-xs">SMTP_EMAIL</code>).
-            Connecte ta boîte ici pour la gérer depuis le CRM : c’est elle qui sera utilisée.
-          </Alert>
-        )}
-
-      {(!mail.connected || changing) && (
-        <div className="card p-4 sm:p-5 space-y-5">
-          <div className="space-y-2">
-            <p className="label">{mail.connected ? 'Changer de boîte' : 'Comment veux-tu la connecter ?'}</p>
-            <Seg
-              value={mode} onChange={setMode} label="Façon de connecter la boîte mail"
-              className="flex w-full sm:inline-flex sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none [&>button]:px-2 sm:[&>button]:px-3.5"
-              options={[
-                ['google', <><span className="sm:hidden">Gmail / Google</span><span className="hidden sm:inline">{MODES.google}</span></>],
-                ['smtp',   <><span className="sm:hidden">Autre boîte</span><span className="hidden sm:inline">{MODES.smtp}</span></>],
-              ]}
-            />
-            <p className="text-sm text-tx2">
-              {mode === 'google'
-                ? 'Recommandé. Fonctionne avec une adresse Gmail ou Google Workspace, quelle que soit l’offre Railway.'
-                : 'Pour une adresse hébergée ailleurs (OVH, Infomaniak, Outlook…), avec l’adresse et son mot de passe.'}
-            </p>
-          </div>
-          {mode === 'google'
-            ? <GoogleConnect google={google} ready={ready} reload={reload} />
-            : <SmtpForm mail={mail} ready={ready} reload={reload} onDone={() => setChanging(false)} />}
-        </div>
+      {!connected.length && worker.online && worker.mail && (
+        <Alert tone="info">
+          Le robot envoie déjà depuis une boîte définie dans les variables Railway (<code className="font-mono text-xs">SMTP_EMAIL</code>).
+          Connecte ta boîte ici pour la gérer depuis le CRM : c’est elle qui sera utilisée.
+        </Alert>
       )}
 
-      <Prefs mail={mail} reload={reload} />
+      {accounts.map(a => (
+        <AccountCard key={a.id} a={a} reload={reload} multi={accounts.length > 1}
+          reconnecting={panel?.account?.id === a.id} onReconnect={() => setPanel(p => (p?.account?.id === a.id ? null : { account: a }))} />
+      ))}
+
+      {open ? (
+        <AddPanel key={open.account?.id || 'new'} account={open.account} first={accounts.length === 0} google={google} ready={ready}
+          reload={reload} onClose={accounts.length ? () => setPanel(null) : null} />
+      ) : (
+        <button type="button" className="btn-ghost w-full sm:w-auto" onClick={() => setPanel({ account: null })}>+ Ajouter une boîte</button>
+      )}
+
+      {accounts.length > 0 && (
+        <p className="text-xs text-tx3 max-w-2xl">
+          Le CRM ne lit que les boîtes connectées ici, une par une. Une adresse de groupe ou un alias redirigé vers une boîte
+          connectée apparaît aussi dans l’inbox. Mode d’emploi : docs/equipe/boites-mail.md.
+        </p>
+      )}
+
+      {accounts.length === 0 && <Prefs mail={settings.mail} reload={reload} />}
     </div>
   )
 }
 
-/* ───────── Boîte connectée ───────── */
-function Connected({ mail, reload, changing, onChange }) {
-  const [busy, setBusy] = useState(false)
+/* ───────── Une boîte connectée ───────── */
+function AccountCard({ a, reload, multi, reconnecting, onReconnect }) {
+  const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const until = (iso) => new Date(iso).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+  const state = !a.connected ? ['muted', 'Déconnectée'] : a.pause ? ['red', 'En pause'] : ['green', 'Connectée']
 
-  async function disconnect() {
-    setBusy(true); setError('')
-    try { await api.disconnectMail(); await reload() }
+  async function run(name, fn) {
+    setBusy(name); setError('')
+    try { await fn(); await reload() }
     catch (e) { setError(errText(e)) }
-    finally { setBusy(false) }
+    finally { setBusy('') }
   }
 
   return (
-    <div className="card p-4 sm:p-5 space-y-4">
-      <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-3">
+    <div className={`card p-4 sm:p-5 space-y-4 ${a.connected ? '' : 'opacity-80'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <dt className="label">Adresse</dt>
-          <dd className="text-sm font-semibold text-white break-all">{mail.email}</dd>
+          <p className="text-base font-bold text-white break-all">{a.email}</p>
+          <p className="mt-1 flex flex-wrap items-center gap-1.5">
+            {a.label && <span className="chip !py-0.5">{a.label}</span>}
+            {a.is_default && <span className="badge bg-blue/15 text-blue-t">Par défaut</span>}
+            <span className="text-xs text-tx3">{MODES[a.mode] || a.mode}</span>
+          </p>
         </div>
-        <div>
-          <dt className="label">Connexion</dt>
-          <dd className="text-sm text-tx">{MODES[mail.mode] || mail.mode}</dd>
-        </div>
-        <div>
-          <dt className="label">Connectée le</dt>
-          <dd className="text-sm text-tx font-mono tabular-nums">
-            {mail.connected_at ? <>{fmtDate(mail.connected_at)} <span className="text-tx3">· {timeAgo(mail.connected_at)}</span></> : '—'}
-          </dd>
-        </div>
-      </dl>
-      {mail.mode === 'smtp' && !mail.imap_host && (
-        <Alert tone="warn">Aucun serveur de réception n’est renseigné : les réponses de tes prospects ne seront pas détectées.</Alert>
+        <StatePill tone={state[0]}>{state[1]}</StatePill>
+      </div>
+
+      {a.connected && (
+        <dl className="grid gap-x-6 gap-y-3 grid-cols-2 sm:grid-cols-3">
+          <div>
+            <dt className="label">Envoyés aujourd’hui</dt>
+            <dd className="text-sm text-tx font-mono tabular-nums">{a.sent_today} / {a.daily_limit}</dd>
+          </div>
+          <div>
+            <dt className="label">Dernier relevé</dt>
+            <dd className="text-sm text-tx">{a.last_poll_at ? timeAgo(a.last_poll_at) : 'Pas encore'}</dd>
+          </div>
+          <div className="col-span-2 sm:col-span-1">
+            <dt className="label">Connectée le</dt>
+            <dd className="text-sm text-tx font-mono tabular-nums">{a.connected_at ? fmtDate(a.connected_at) : '—'}</dd>
+          </div>
+        </dl>
       )}
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <button type="button" className={`btn-ghost ${SM}`} onClick={onChange}>
-          {changing ? 'Fermer' : mail.mode === 'google' ? 'Reconnecter ou changer de boîte' : 'Modifier ou changer de boîte'}
+      {!a.connected && (
+        <p className="text-sm text-tx2">
+          {a.disconnected_at ? `Déconnectée le ${fmtDate(a.disconnected_at)}. ` : ''}Plus aucun envoi ni relevé : ses emails déjà reçus restent dans l’inbox.
+        </p>
+      )}
+      {a.pause && (
+        <Alert tone="error">
+          <b className="font-bold">Envois depuis {a.email} en pause jusqu’à {until(a.pause.until)}.</b> {a.pause.message}
+          {multi ? ' Les autres boîtes continuent d’envoyer.' : ''}
+        </Alert>
+      )}
+      {a.connected && a.last_poll_error && <Alert tone="warn">Dernier relevé en erreur : {a.last_poll_error}</Alert>}
+      {a.connected && a.mode === 'smtp' && !a.imap_host && (
+        <Alert tone="warn">Aucun serveur de réception n’est renseigné : les emails reçus par cette boîte ne seront pas relevés.</Alert>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {a.connected && (
+          <button type="button" className={`btn-ghost ${SM}`} onClick={() => setEditing(v => !v)} aria-expanded={editing}>
+            {editing ? 'Fermer' : 'Signature et limite'}
+          </button>
+        )}
+        {a.connected && !a.is_default && (
+          <button type="button" className={`btn-ghost ${SM}`} disabled={!!busy} onClick={() => run('default', () => accountsApi.setDefault(a.id))}>
+            {busy === 'default' && <Spinner size={12} />} Utiliser par défaut
+          </button>
+        )}
+        <button type="button" className={`btn-ghost ${SM}`} onClick={onReconnect} aria-expanded={reconnecting}>
+          {reconnecting ? 'Fermer' : 'Reconnecter'}
         </button>
-        <ConfirmButton
-          label="Déconnecter la boîte" confirmLabel="Oui, déconnecter" busy={busy} busyLabel="Déconnexion…"
-          question="Les envois automatiques s’arrêteront. Déconnecter ?" onConfirm={disconnect}
-        />
+        {a.connected && (
+          <ConfirmButton
+            label="Déconnecter" confirmLabel="Oui, déconnecter" busy={busy === 'off'} busyLabel="Déconnexion…"
+            question={a.is_default ? 'Les envois partiront de la prochaine boîte connectée. Déconnecter ?' : 'Plus aucun envoi depuis cette boîte. Déconnecter ?'}
+            onConfirm={() => run('off', () => accountsApi.disconnect(a.id))}
+          />
+        )}
       </div>
       {error && <Alert tone="error">{error}</Alert>}
+      {editing && <AccountPrefs a={a} reload={reload} />}
+    </div>
+  )
+}
+
+function AccountPrefs({ a, reload }) {
+  const [form, setForm] = useState({ label: a.label || '', from_name: a.from_name || 'Fitted', signature: a.signature || '', daily_limit: a.daily_limit || 40 })
+  const save = useSave()
+  const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
+  const limit = Number(form.daily_limit)
+
+  async function submit(e) {
+    e.preventDefault()
+    if (!Number.isInteger(limit) || limit < 1 || limit > 300) return save.fail('La limite doit être un nombre entre 1 et 300.')
+    const ok = await save.run(() => accountsApi.update(a.id, {
+      label: form.label.trim(), from_name: form.from_name.trim() || 'Fitted', signature: form.signature.trim(), daily_limit: limit,
+    }), 'Préférences de la boîte enregistrées.')
+    if (ok) reload()
+  }
+
+  return (
+    <form onSubmit={submit} noValidate className="border-t border-white/8 pt-4 space-y-4">
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field label="Nom de la boîte" hint="Pour toi seulement. Ex. : « Hugo », « Partenariats ».">
+          <input className="input" maxLength={80} value={form.label} onChange={set('label')} placeholder="Hugo" />
+        </Field>
+        <Field label="Nom d’expéditeur" hint="Affiché à côté de l’adresse.">
+          <input className="input" maxLength={80} value={form.from_name} onChange={set('from_name')} placeholder="Fitted" />
+        </Field>
+        <Field label="Limite par jour" hint={limit > 50 ? <span className="text-amber">Au-delà de 50, risque d’indésirables.</span> : 'Conseillé : entre 20 et 50.'}>
+          <input type="number" className="input font-mono tabular-nums" inputMode="numeric" min="1" max="300" value={form.daily_limit} onChange={set('daily_limit')} />
+        </Field>
+      </div>
+      <Field label="Signature" hint={`Ajoutée à la fin de chaque email envoyé depuis cette boîte. ${form.signature.length} / 1000 caractères.`}>
+        <textarea className="input min-h-[96px] resize-y" maxLength={1000} value={form.signature} onChange={set('signature')}
+          placeholder={'Hugo Martin\nFitted · fitted.fr'} />
+      </Field>
+      <SaveBar state={save} label="Enregistrer" />
+    </form>
+  )
+}
+
+/* ───────── Ajouter ou reconnecter une boîte ───────── */
+function AddPanel({ account, first, google, ready, reload, onClose }) {
+  const [mode, setMode] = useState(account?.mode === 'smtp' ? 'smtp' : 'google')
+  return (
+    <div className="card p-4 sm:p-5 space-y-5">
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <p className="label">{account ? `Reconnecter ${account.email}` : first ? 'Comment veux-tu connecter ta boîte ?' : 'Ajouter une boîte'}</p>
+          {onClose && <button type="button" className="text-xs font-semibold text-tx2 hover:text-white" onClick={onClose}>Fermer</button>}
+        </div>
+        {!account && (
+          <Seg
+            value={mode} onChange={setMode} label="Façon de connecter la boîte mail"
+            className="flex w-full sm:inline-flex sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none [&>button]:px-2 sm:[&>button]:px-3.5"
+            options={[
+              ['google', <><span className="sm:hidden">Gmail / Google</span><span className="hidden sm:inline">{MODES.google}</span></>],
+              ['smtp',   <><span className="sm:hidden">Autre boîte</span><span className="hidden sm:inline">{MODES.smtp}</span></>],
+            ]}
+          />
+        )}
+        <p className="text-sm text-tx2">
+          {account
+            ? 'Reconnecte-toi avec la même adresse : ses réglages et ses emails sont gardés.'
+            : mode === 'google'
+              ? 'Recommandé. Une adresse Gmail ou Google Workspace : chaque personne se connecte avec sa propre boîte, une fois.'
+              : 'Pour une adresse hébergée ailleurs (OVH, Infomaniak, Outlook…), avec l’adresse et son mot de passe.'}
+        </p>
+      </div>
+      {mode === 'google'
+        ? <GoogleConnect google={google} ready={ready} reload={reload} account={account ? account.id : first ? undefined : 'new'} />
+        : <SmtpForm account={account} ready={ready} reload={reload} onDone={onClose} />}
     </div>
   )
 }
 
 /* ───────── Google ───────── */
-function GoogleConnect({ google, ready, reload }) {
+function GoogleConnect({ google, ready, reload, account }) {
   const appReady = Boolean(google.client_id && google.has_secret)
   const [clientId, setClientId] = useState(google.client_id || '')
   const [secret, setSecret] = useState('')
@@ -134,7 +249,7 @@ function GoogleConnect({ google, ready, reload }) {
   async function connect() {
     setOpening(true); setOpenError('')
     try {
-      const { url } = await api.googleUrl()
+      const { url } = account ? await accountsApi.googleUrl(account) : await api.googleUrl()
       window.location.href = url
     } catch (e) {
       setOpenError(errText(e)); setOpening(false)
@@ -208,8 +323,10 @@ function Step({ n, children }) {
 }
 
 /* ───────── SMTP / IMAP ───────── */
-function SmtpForm({ mail, ready, reload, onDone }) {
+function SmtpForm({ account, ready, reload, onDone }) {
+  const mail = account || {}
   const known = mail.mode === 'smtp'
+  const [label, setLabel] = useState('')
   const [preset, setPreset] = useState(known ? presetOf(mail.smtp_host) : 'gmail')
   const [form, setForm] = useState(known
     ? { email: mail.email || '', smtp_host: mail.smtp_host || '', smtp_port: mail.smtp_port || 587, imap_host: mail.imap_host || '', imap_port: mail.imap_port || 993 }
@@ -232,9 +349,9 @@ function SmtpForm({ mail, ready, reload, onDone }) {
     const ports = [Number(form.smtp_port), Number(form.imap_port)]
     if (ports.some(p => !Number.isInteger(p) || p < 1 || p > 65535)) return save.fail('Les ports doivent être des nombres entre 1 et 65535.')
     const ok = await save.run(
-      () => api.saveSmtp({
+      () => accountsApi.addSmtp({
         email, smtp_host: form.smtp_host.trim(), smtp_port: ports[0], imap_host: form.imap_host.trim(), imap_port: ports[1],
-        ...(password ? { password } : {}),
+        ...(password ? { password } : {}), ...(account ? { account_id: account.id } : { label: label.trim() || null }),
       }),
       (r) => ({ ok: 'Connexion vérifiée : la boîte est connectée.', warn: r?.warning || '' }))
     if (ok) { setPassword(''); await reload(); onDone?.() }
@@ -254,9 +371,14 @@ function SmtpForm({ mail, ready, reload, onDone }) {
           </select>
         </Field>
         <Field label="Adresse email">
-          <input type="email" className="input" autoComplete="off" inputMode="email" value={form.email} onChange={set('email')} placeholder="toi@tamarque.fr" disabled={!ready} />
+          <input type="email" className="input" autoComplete="off" inputMode="email" value={form.email} onChange={set('email')} placeholder="toi@tamarque.fr" disabled={!ready || !!account} />
         </Field>
       </div>
+      {!account && (
+        <Field label="Nom de la boîte (facultatif)" hint="Pour toi seulement. Ex. : « Hugo », « Partenariats ».">
+          <input className="input" maxLength={80} value={label} onChange={e => setLabel(e.target.value)} placeholder="Hugo" disabled={!ready} />
+        </Field>
+      )}
 
       <Field
         label="Mot de passe"

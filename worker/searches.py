@@ -16,12 +16,14 @@ from enrichment.scoring import score_all
 from enrichment.profiles import enrich_brand_instagram, enrich_creator_links
 from enrichment.website import enrich_brands
 from sources import brands as brand_sources
+from sources.apify import Apify, ApifyError
 from sources.creators import search_creators
 from sources.hiker import Hiker, HikerError
+from sources.tiktok import search_tiktok_creators
 
 logger = logging.getLogger(__name__)
 
-SOURCE_LABELS = {"instagram": "Instagram", "google_maps": "Google Maps",
+SOURCE_LABELS = {"instagram": "Instagram", "tiktok": "TikTok", "google_maps": "Google Maps",
                  "meta_ads": "Meta Ad Library", "registre": "Registre des sociétés", "linkedin": "LinkedIn"}
 
 
@@ -50,18 +52,47 @@ def _finish(search_id, totals: dict, details: dict, error: str | None):
     )
 
 
-def run_creator_search(search: dict, hiker=None) -> None:
+CREATOR_SOURCES = ("instagram", "tiktok")
+
+
+def run_creator_search(search: dict, hiker=None, apify=None) -> None:
+    """Créateurs : Instagram (HikerAPI), TikTok (Apify) ou les deux ; chaque source cherche sa part du total."""
     search["followers_min"] = search.get("followers_min") or DEFAULT_FOLLOWERS_MIN
     search["followers_max"] = search.get("followers_max") or DEFAULT_FOLLOWERS_MAX
-    hiker = hiker or Hiker(get_key("hiker_api_key"))
-    stats = search_creators(hiker, search, domain_preset(search["domaine"], search.get("keywords")),
-                            progress=_progress(search["id"]))
+    sources = [s for s in CREATOR_SOURCES if s in (search.get("sources") or [])] or ["instagram"]
+    preset = domain_preset(search["domaine"], search.get("keywords"))
+    if sources == ["instagram"]:
+        hiker = hiker or Hiker(get_key("hiker_api_key"))
+        stats = search_creators(hiker, search, preset, progress=_progress(search["id"]))
+        totals, details, errors = stats, {"instagram": stats}, []
+    else:
+        totals, details, errors = {"checked": 0, "found": 0, "new": 0}, {}, []
+        share = max(5, -(-search["max_results"] // len(sources)))
+        for source in sources:
+            sub = {**search, "max_results": share}
+            base = dict(totals)
+
+            def progress(checked=0, found=0, new=0, base=base):
+                _progress(search["id"])(base["checked"] + checked, base["found"] + found, base["new"] + new)
+            try:
+                if source == "instagram":
+                    s = search_creators(hiker or Hiker(get_key("hiker_api_key")), sub, preset, progress=progress)
+                else:
+                    s = search_tiktok_creators(apify or Apify(get_key("apify_api_token")), sub, preset, progress=progress)
+            except (HikerError, ApifyError, ValueError) as e:
+                s = {"error": str(e)}
+            if s.get("error"):
+                errors.append(f"{SOURCE_LABELS[source]} : {s['error']}")
+            details[source] = s
+            for k in totals:
+                totals[k] += s.get(k, 0)
+            _progress(search["id"])(**totals)
     try:
-        enrich_creator_links(limit=min(200, stats["found"] or 1), search_id=search["id"])
+        enrich_creator_links(limit=min(200, totals["found"] or 1), search_id=search["id"])
     except Exception:
         logger.exception("Recherche d'emails dans les liens en bio en échec")
     score_all()
-    _finish(search["id"], stats, {"instagram": stats}, None)
+    _finish(search["id"], totals, details, " · ".join(errors) or None)
 
 
 def run_brand_search(search: dict, hiker=None, client: httpx.Client | None = None) -> None:
@@ -127,7 +158,7 @@ def run_pending() -> int:
                 run_creator_search(search)
             else:
                 run_brand_search(search)
-        except (HikerError, ValueError, brand_sources.SourceError) as e:
+        except (HikerError, ApifyError, ValueError, brand_sources.SourceError) as e:
             _finish(search["id"], {"checked": 0, "found": 0, "new": 0}, {}, str(e))
         except Exception as e:
             logger.exception("Recherche en échec")

@@ -348,7 +348,7 @@ def _clean(kind: str, values) -> list[str]:
         v = (v or "").strip().lower()
         if not v:
             continue
-        if kind == "instagram":
+        if kind in ("instagram", "tiktok"):
             v = v.lstrip("@").strip(".")
         elif kind == "domain":
             v = v.split("@", 1)[1] if "@" in v and "/" not in v else v
@@ -367,27 +367,29 @@ def is_suppressed(kind: str, values) -> bool:
     return fetchone("SELECT 1 AS x FROM suppressions WHERE kind = %s AND value = ANY(%s) LIMIT 1", [kind, vals]) is not None
 
 
-def suppressed(email=None, domain=None, website=None, instagram=None) -> str | None:
-    """Raison d'opposition d'un prospect (email, domaine de son email ou de son site, compte Instagram), ou None."""
+def suppressed(email=None, domain=None, website=None, instagram=None, tiktok=None) -> str | None:
+    """Raison d'opposition d'un prospect (email, domaine de son email ou de son site, compte Instagram ou TikTok), ou None."""
     emails = _clean("email", email)
     domains = _clean("domain", [domain, website] + [e for e in emails if e.split("@")[-1] not in WEBMAILS])
     handles = _clean("instagram", instagram)
-    if not (emails or domains or handles):
+    tiktoks = _clean("tiktok", tiktok)
+    if not (emails or domains or handles or tiktoks):
         return None
     from database import fetchone
     row = fetchone(
         "SELECT kind, value FROM suppressions WHERE (kind = 'email' AND value = ANY(%s)) "
-        "OR (kind = 'domain' AND value = ANY(%s)) OR (kind = 'instagram' AND value = ANY(%s)) LIMIT 1",
-        [emails, domains, handles])
+        "OR (kind = 'domain' AND value = ANY(%s)) OR (kind = 'instagram' AND value = ANY(%s)) "
+        "OR (kind = 'tiktok' AND value = ANY(%s)) LIMIT 1",
+        [emails, domains, handles, tiktoks])
     return f"{row['kind']} {row['value']}" if row else None
 
 
-def suppressed_handles(handles) -> set[str]:
-    vals = _clean("instagram", list(handles))
+def suppressed_handles(handles, kind: str = "instagram") -> set[str]:
+    vals = _clean(kind, list(handles))
     if not vals:
         return set()
     from database import fetchall
-    return {r["value"] for r in fetchall("SELECT value FROM suppressions WHERE kind = 'instagram' AND value = ANY(%s)", [vals])}
+    return {r["value"] for r in fetchall("SELECT value FROM suppressions WHERE kind = %s AND value = ANY(%s)", [kind, vals])}
 
 
 def add_suppression(kind: str, value: str, reason: str) -> None:
@@ -402,7 +404,8 @@ def add_suppression(kind: str, value: str, reason: str) -> None:
 
 WINDOW_DAYS = 30            # fenêtre du rendement
 # au-delà, une page suivante mémorisée est jugée périmée et on repart du début
-REST_DAYS = {"instagram_hashtag": 14, "instagram_search": 30, "google_maps": 60, "meta_ads": 7, "registre": 30}
+REST_DAYS = {"instagram_hashtag": 14, "instagram_search": 30, "google_maps": 60, "meta_ads": 7, "registre": 30,
+             "tiktok_hashtag": 7, "tiktok_search": 7}
 
 
 def _history(target: str, domaine: str, source: str, keywords: list[str]) -> dict:

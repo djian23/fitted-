@@ -1,6 +1,7 @@
 import { useProspect } from '../prospect-context'
 import { domainLabel } from '../../lib/domains'
 import { fmtNum, fmtPct, prospectName } from '../ui'
+import { isTiktokOnly, tiktokUrl } from '../../lib/tiktok.js'
 
 /* Étapes d'un match enregistré, dans l'ordre du suivi. « Refusé » est à part. */
 export const STAGES = [
@@ -100,16 +101,24 @@ export function ProfileLine({ kind, p }) {
 export function ProfileFacts({ kind, p }) {
   if (kind === 'creator') {
     const partners = (p.marques_partenaires || []).slice(0, 3)
+    const tiktokOnly = isTiktokOnly(p)
     return (
       <div className="space-y-2.5">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5">
-          <Stat label="Abonnés" value={fmtNum(p.followers)} />
-          <Stat label="Engagement" value={fmtPct(p.engagement_rate)} />
-          <Stat label="Vues / vidéo" value={fmtNum(p.avg_views)} />
+          {tiktokOnly ? <>
+            <Stat label="Abonnés TikTok" value={fmtNum(p.tiktok_followers)} />
+            <Stat label="Engagement TikTok" value={fmtPct(p.tiktok_engagement)} />
+            <Stat label="Vues / vidéo" value={fmtNum(p.tiktok_avg_views)} />
+          </> : <>
+            <Stat label="Abonnés" value={fmtNum(p.followers)} />
+            <Stat label="Engagement" value={fmtPct(p.engagement_rate)} />
+            <Stat label="Vues / vidéo" value={fmtNum(p.avg_views)} />
+          </>}
           <Stat label="Partenariats" value={p.partenariats_count ?? '—'} />
         </div>
         <div className="flex flex-wrap gap-1.5">
-          <ExtLink href={`https://instagram.com/${p.instagram_handle}`}>Instagram</ExtLink>
+          {p.instagram_handle && <ExtLink href={`https://instagram.com/${p.instagram_handle}`}>Instagram</ExtLink>}
+          {p.tiktok_handle && <ExtLink href={tiktokUrl(p)}>TikTok{!tiktokOnly && p.tiktok_followers ? ` · ${fmtNum(p.tiktok_followers)}` : ''}</ExtLink>}
           {partners.length > 0 && <span className="chip max-w-full"><span className="truncate">A travaillé avec {partners.map(m => `@${m}`).join(', ')}</span></span>}
           {p.est_verifie && <span className="chip">Compte vérifié</span>}
         </div>

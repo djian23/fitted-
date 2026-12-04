@@ -9,6 +9,8 @@ import {
 import { conversationsApi as conv } from '../lib/conversations-api'
 import { statusesOf } from '../lib/domains'
 import { quickReplies } from '../lib/quick-replies'
+import Mailbox from '../components/inbox/Mailbox'
+import { AccountSelect, ViewSwitch, useMailSummary } from '../components/inbox/common'
 
 const PER_PAGE = 50
 
@@ -16,7 +18,7 @@ const STATES = [
   ['', 'Toutes'], ['to_handle', 'À traiter', 'bg-blue'], ['waiting', 'En attente'], ['scheduled', 'Relance prévue'],
   ['snoozed', 'Reportées'], ['done', 'Terminées'],
 ]
-const CHANNELS = { email: 'Email', linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp', form: 'Formulaire' }
+const CHANNELS = { email: 'Email', linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', tiktok_dm: 'DM TikTok', whatsapp: 'WhatsApp', form: 'Formulaire' }
 const KINDS = { brand: 'Marques', creator: 'Créateurs' }
 const SENTIMENTS = { positive: 'Positif', neutral: 'Neutre', negative: 'Négatif', auto: 'Automatique', bounce: 'Rejet', none: 'Sans réponse' }
 
@@ -49,7 +51,13 @@ function stateBadge(c) {
 
 const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 
+// Deux vues : « Conversations » (une par prospect) et « Boîte mail » (tous les emails reçus) : /inbox?vue=mail
 export default function Inbox() {
+  const [params] = useSearchParams()
+  return params.get('vue') === 'mail' ? <Mailbox /> : <Conversations />
+}
+
+function Conversations() {
   const [params, setParams] = useSearchParams()
   const legacy = params.get('tone') === 'to_handle' ? 'to_handle' : ''      // ancien lien de la Vue d'ensemble
   const f = {
@@ -58,6 +66,8 @@ export default function Inbox() {
     kind: KINDS[params.get('kind')] ? params.get('kind') : '',
     sentiment: SENTIMENTS[params.get('sentiment')] ? params.get('sentiment') : '',
   }
+  const account = /^[0-9a-f-]{36}$/i.test(params.get('boite') || '') ? params.get('boite') : ''     // filtre « Boîte »
+  const mail = useMailSummary()
   const selected = /^(brand|creator):[0-9a-f-]{36}$/i.test(params.get('c') || '') ? params.get('c') : ''
   const [search, setSearch] = useState(params.get('q') || '')
   const q = useDebounced(search.trim(), 300)
@@ -80,19 +90,19 @@ export default function Inbox() {
   }, [setParams])
 
   useEffect(() => { if ((params.get('q') || '') !== q) update({ q }) }, [q])   // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setLimit(PER_PAGE) }, [f.state, f.channel, f.kind, f.sentiment, q])
+  useEffect(() => { setLimit(PER_PAGE) }, [f.state, f.channel, f.kind, f.sentiment, q, account])
 
   const load = useCallback(() => {
     const request = ++lastRequest.current
     setLoading(true)
-    conv.list({ ...f, q, limit })
+    conv.list({ ...f, q, limit, account })
       .then(d => {
         if (request !== lastRequest.current) return
         setList(d.data); setTotal(d.total); setCounts(d.counts); setError('')
       })
       .catch(e => request === lastRequest.current && setError(e.message))
       .finally(() => request === lastRequest.current && setLoading(false))
-  }, [f.state, f.channel, f.kind, f.sentiment, q, limit])   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [f.state, f.channel, f.kind, f.sentiment, q, limit, account])   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { load() }, [load])
   useOnChanged(load)
@@ -119,22 +129,24 @@ export default function Inbox() {
     return () => window.removeEventListener('keydown', onKey)
   }, [move])
 
-  const filtered = Boolean(f.state || f.channel || f.kind || f.sentiment || q)
+  const filtered = Boolean(f.state || f.channel || f.kind || f.sentiment || q || account)
   const [kind, id] = selected ? selected.split(':') : []
 
   return (
     <Page width="max-w-[1400px]">
       <PageHeader
         eyebrow="Échanges"
-        title="Messages"
+        title="Inbox"
         right={counts && (
           <span className="font-mono text-sm text-tx3 tabular-nums">
             {fmtInt(counts.state.to_handle)} à traiter · {fmtInt(counts.state.all)} conversation{counts.state.all > 1 ? 's' : ''}
           </span>
         )}
-      />
+      >
+        <ViewSwitch unread={mail.unread_nouveau} />
+      </PageHeader>
 
-      <div className="lg:grid lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] lg:gap-5 lg:h-[calc(100vh-12.5rem)] lg:min-h-[600px]">
+      <div className="lg:grid lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] lg:gap-5 lg:h-[calc(100vh-15rem)] lg:min-h-[600px]">
         {/* ── Liste ── */}
         <section aria-label="Conversations" className="space-y-3 min-w-0 lg:flex lg:flex-col lg:min-h-0 lg:space-y-0 lg:gap-3">
           <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="État des conversations">
@@ -160,6 +172,7 @@ export default function Inbox() {
             <FacetSelect label="Type" all="Marques et créateurs" value={f.kind} options={KINDS} counts={counts?.kind} onChange={v => update({ kind: v })} />
             <FacetSelect label="Ton" all="Tous les tons" value={f.sentiment} options={SENTIMENTS} counts={counts?.sentiment} onChange={v => update({ sentiment: v })}
               className="col-span-2 sm:col-span-1 lg:col-span-2" />
+            <AccountSelect accounts={mail.accounts} value={account} onChange={v => update({ boite: v })} className="col-span-2 sm:col-span-4 lg:col-span-2" />
           </div>
 
           {error ? (
@@ -170,7 +183,7 @@ export default function Inbox() {
           ) : !list ? (
             <div className="card py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des conversations…</div>
           ) : list.length === 0 ? (
-            <Empty filtered={filtered} onReset={() => { setSearch(''); update({ state: '', channel: '', kind: '', sentiment: '', q: '' }) }} />
+            <Empty filtered={filtered} onReset={() => { setSearch(''); update({ state: '', channel: '', kind: '', sentiment: '', q: '', boite: '' }) }} />
           ) : (
             <>
               <ul className={`card divide-y divide-white/8 overflow-hidden lg:flex-1 lg:min-h-0 lg:overflow-y-auto transition-opacity ${loading ? 'opacity-60' : ''}`}>
@@ -565,6 +578,7 @@ function Bubble({ m, name, showSubject, onClassified }) {
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-tx3 mb-1.5">
           <span className="font-bold text-tx2">{out ? 'Vous' : name}</span>
           <span>{CHANNELS[m.channel] || m.channel}</span>
+          {m.channel === 'email' && m.mailbox && <span className="break-all">{out ? 'depuis' : 'sur'} {m.mailbox}</span>}
           {m.variant === 'invitation' && <span className="badge bg-blue/15 text-blue-t !text-[10px]">Invitation</span>}
           {m.step_label && <span className="badge bg-white/5 text-tx2 !text-[10px]">{m.step_label}</span>}
           <time className="font-mono tabular-nums" dateTime={m.at} title={fmtDate(m.at, true)}>{time}</time>
@@ -793,8 +807,8 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
       <div className="flex items-center justify-between gap-3">
         {chat
           ? <p className="text-[11px] text-tx3 min-w-0 truncate">Dans le fil {chat.label}{chat.account ? ` · depuis ${chat.account}` : ''}</p>
-          : <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}`}>
-              {reply.subject} · à {reply.to}
+          : <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}${reply.from ? ` · depuis ${reply.from}` : ''}`}>
+              {reply.subject} · à {reply.to}{reply.from ? ` · depuis ${reply.from}` : ''}
             </p>}
         <button type="button" className="btn-blue btn-sm shrink-0" onClick={send} disabled={!text.trim() || sending} aria-keyshortcuts="Control+Enter">
           {sending ? <Spinner /> : <SendIcon />} Envoyer

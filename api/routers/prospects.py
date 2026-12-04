@@ -34,6 +34,24 @@ class WhatsApp(BaseModel):
     task_id: Optional[UUID] = None
 
 
+class TikTok(BaseModel):
+    action: Literal["opened", "copied", "sent"]
+    text: Optional[str] = Field(None, max_length=4000)
+
+
+HANDLE_RE = r"[a-z0-9_.]{2,30}"
+# Filtre « Plateforme » de la liste des créateurs
+PLATFORMS = {"instagram": "instagram_handle IS NOT NULL", "tiktok": "tiktok_handle IS NOT NULL",
+             "both": "instagram_handle IS NOT NULL AND tiktok_handle IS NOT NULL",
+             "tiktok_only": "instagram_handle IS NULL AND tiktok_handle IS NOT NULL"}
+
+
+def clean_handle(value) -> str:
+    v = str(value or "").strip().lower()
+    v = re.sub(r"^https?://(www\.)?(instagram|tiktok)\.com/", "", v).split("?")[0].strip("/")
+    return v.lstrip("@").strip(".")
+
+
 def clean_domain(value: str) -> str:
     v = re.sub(r"^https?://", "", value.strip().lower())
     return re.sub(r"^www\.", "", v).split("/")[0]
@@ -58,7 +76,7 @@ def make_router(kind: str) -> APIRouter:
     table, col, dom = k["table"], k["col"], k["domain"]
     router = APIRouter()
 
-    def where(status, domaine, q, score_min, search_id, has_email, ville, source, fmin, fmax, scope=None):
+    def where(status, domaine, q, score_min, search_id, has_email, ville, source, fmin, fmax, scope=None, plateforme=None):
         cond, params = ["TRUE"], []
         if scope == "clients":
             cond.append("status IN ('signed', 'registered')")
@@ -82,16 +100,19 @@ def make_router(kind: str) -> APIRouter:
         if source and kind == "brand":
             cond.append("source = %s"); params.append(source)
         if kind == "creator":
+            # abonnés : ceux du réseau le plus suivi (Instagram ou TikTok)
             if fmin is not None:
-                cond.append("followers >= %s"); params.append(fmin)
+                cond.append("GREATEST(followers, tiktok_followers) >= %s"); params.append(fmin)
             if fmax is not None:
-                cond.append("followers <= %s"); params.append(fmax)
+                cond.append("GREATEST(followers, tiktok_followers) <= %s"); params.append(fmax)
+            if plateforme in PLATFORMS:
+                cond.append(PLATFORMS[plateforme])
         return " AND ".join(cond), params
 
     filters = dict(
         status=Query(None), domaine=Query(None), search=Query(None), score_min=Query(0, ge=0, le=100),
         search_id=Query(None), has_email=Query(False), ville=Query(None), source=Query(None),
-        followers_min=Query(None, ge=0), followers_max=Query(None, ge=0),
+        followers_min=Query(None, ge=0), followers_max=Query(None, ge=0), plateforme=Query(None),
     )
 
     @router.get("")
@@ -101,9 +122,11 @@ def make_router(kind: str) -> APIRouter:
         search_id: Optional[UUID] = filters["search_id"], has_email: bool = filters["has_email"],
         ville: Optional[str] = filters["ville"], source: Optional[str] = filters["source"],
         followers_min: Optional[int] = filters["followers_min"], followers_max: Optional[int] = filters["followers_max"],
+        plateforme: Optional[str] = filters["plateforme"],
         scope: Optional[str] = Query(None), sort: str = Query("score"), limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
     ):
-        w, params = where(status, domaine, search, score_min, search_id, has_email, ville, source, followers_min, followers_max, scope)
+        w, params = where(status, domaine, search, score_min, search_id, has_email, ville, source, followers_min, followers_max, scope,
+                          plateforme)
         order = k["sorts"].get(sort, k["sorts"]["score"])
         rows = fetchall(
             f"SELECT t.*, EXISTS (SELECT 1 FROM prospect_sequences ps WHERE ps.{col} = t.id AND ps.status = 'active') AS in_sequence "
@@ -114,12 +137,19 @@ def make_router(kind: str) -> APIRouter:
     def facets(scope: Optional[str] = Query(None)):
         w = {"clients": "status IN ('signed', 'registered')",
              "prospects": "status NOT IN ('signed', 'registered')"}.get(scope, "TRUE")
-        return {
+        out = {
             "total": count(f"SELECT COUNT(*) FROM {table} WHERE {w}"),
             "domaines": fetchall(f"SELECT {dom} AS value, COUNT(*) AS count FROM {table} WHERE {dom} IS NOT NULL "
                                  f"AND {w} GROUP BY 1 ORDER BY 2 DESC"),
             "statuses": fetchall(f"SELECT status AS value, COUNT(*) AS count FROM {table} WHERE {w} GROUP BY 1"),
         }
+        if kind == "creator":
+            out["plateformes"] = fetchone(
+                f"SELECT COUNT(*) FILTER (WHERE instagram_handle IS NOT NULL) AS instagram, "
+                f"COUNT(*) FILTER (WHERE tiktok_handle IS NOT NULL) AS tiktok, "
+                f"COUNT(*) FILTER (WHERE instagram_handle IS NOT NULL AND tiktok_handle IS NOT NULL) AS both "
+                f"FROM {table} WHERE {w}")
+        return out
 
     @router.get("/export")
     def export(
@@ -128,9 +158,11 @@ def make_router(kind: str) -> APIRouter:
         search_id: Optional[UUID] = filters["search_id"], has_email: bool = filters["has_email"],
         ville: Optional[str] = filters["ville"], source: Optional[str] = filters["source"],
         followers_min: Optional[int] = filters["followers_min"], followers_max: Optional[int] = filters["followers_max"],
+        plateforme: Optional[str] = filters["plateforme"],
         scope: Optional[str] = Query(None),
     ):
-        w, params = where(status, domaine, search, score_min, search_id, has_email, ville, source, followers_min, followers_max, scope)
+        w, params = where(status, domaine, search, score_min, search_id, has_email, ville, source, followers_min, followers_max, scope,
+                          plateforme)
         cols = k["export"]
         rows = fetchall(f"SELECT {', '.join(cols)} FROM {table} WHERE {w} ORDER BY score DESC, created_at DESC LIMIT 5000", params)
         buf = io.StringIO()
@@ -157,12 +189,28 @@ def make_router(kind: str) -> APIRouter:
                 data["instagram_handle"] = data["instagram_handle"].lstrip("@").lower()
             data["source"] = "manuel"
         else:
-            handle = str(body.get("instagram_handle") or "").strip().lstrip("@").lower()
-            if not re.fullmatch(r"[a-z0-9_.]{2,30}", handle):
+            # un compte Instagram ou un compte TikTok (ou les deux) : il en faut au moins un
+            handle, tiktok = clean_handle(body.get("instagram_handle")), clean_handle(body.get("tiktok_handle"))
+            if not handle and not tiktok:
+                raise HTTPException(400, "Indique un compte Instagram ou TikTok")
+            if handle and not re.fullmatch(HANDLE_RE, handle):
                 raise HTTPException(400, "Compte Instagram invalide")
-            if fetchone("SELECT 1 FROM creators WHERE instagram_handle = %s", [handle]):
+            if tiktok and not re.fullmatch(HANDLE_RE, tiktok):
+                raise HTTPException(400, "Compte TikTok invalide")
+            if handle and fetchone("SELECT 1 FROM creators WHERE lower(instagram_handle) = %s", [handle]):
                 raise HTTPException(409, "Ce créateur existe déjà")
-            data["instagram_handle"] = handle
+            if tiktok and fetchone("SELECT 1 FROM creators WHERE lower(tiktok_handle) = %s", [tiktok]):
+                raise HTTPException(409, "Ce compte TikTok est déjà sur une fiche")
+            data.pop("tiktok_handle", None)
+            if handle:
+                data["instagram_handle"] = handle
+            if tiktok:
+                data["tiktok_handle"] = tiktok
+                data["tiktok_url"] = f"https://www.tiktok.com/@{tiktok}"
+            data["source"] = "instagram" if handle else "tiktok"
+            for f in ("tiktok_followers", "tiktok_avg_views"):
+                if data.get(f):
+                    data[f] = int(data[f])
             if data.get("followers"):
                 data["followers"] = int(data["followers"])
             data["pays"] = "FR"
@@ -171,7 +219,7 @@ def make_router(kind: str) -> APIRouter:
             if not data["whatsapp"]:
                 raise HTTPException(400, "Numéro WhatsApp illisible")
             data["whatsapp_source"] = "manuel"
-        data["champs_manuels"] = [f for f in data if f not in ("source", "pays", "whatsapp_source")]
+        data["champs_manuels"] = [f for f in data if f not in ("source", "pays", "whatsapp_source", "tiktok_url")]
         cols = list(data)
         row = execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) RETURNING *",
                       list(data.values()))
@@ -216,6 +264,14 @@ def make_router(kind: str) -> APIRouter:
                 data[f] = v.strip() or None
         if data.get("domaine"):
             data["domaine"] = clean_domain(data["domaine"])
+        if kind == "creator" and "tiktok_handle" in data:
+            data["tiktok_handle"] = clean_handle(data["tiktok_handle"]) or None
+            if data["tiktok_handle"] and not re.fullmatch(HANDLE_RE, data["tiktok_handle"]):
+                raise HTTPException(400, "Compte TikTok invalide")
+            if not data["tiktok_handle"] and not p.get("instagram_handle"):
+                raise HTTPException(400, "Ce créateur n'a pas de compte Instagram : son compte TikTok est obligatoire")
+            if data["tiktok_handle"] != p.get("tiktok_handle"):
+                data["tiktok_url"] = f"https://www.tiktok.com/@{data['tiktok_handle']}" if data["tiktok_handle"] else None
         if data.get("whatsapp"):
             n = phone_e164(data["whatsapp"])
             if not n:
@@ -224,6 +280,7 @@ def make_router(kind: str) -> APIRouter:
         if "whatsapp" in data and data["whatsapp"] != p.get("whatsapp"):
             data["whatsapp_source"] = "manuel" if data["whatsapp"] else None
         data = {f: v for f, v in data.items() if f == "whatsapp_source" or v != p.get(f)}   # seuls les vrais changements
+        auto = ("whatsapp_source", "tiktok_url")
         if kind == "brand" and "nom" in data and not data["nom"]:
             raise HTTPException(400, "Le nom ne peut pas être vide")
         if data:
@@ -233,8 +290,10 @@ def make_router(kind: str) -> APIRouter:
             except Exception as e:
                 if "uq_brands" in str(e):
                     raise HTTPException(409, "Une autre marque utilise déjà cette valeur")
+                if "uq_creators_tiktok" in str(e):
+                    raise HTTPException(409, "Ce compte TikTok est déjà sur une autre fiche")
                 raise
-            mark_manual(kind, pid, [f for f in data if f != "whatsapp_source"])   # le robot n'y touchera plus
+            mark_manual(kind, pid, [f for f in data if f not in auto])   # le robot n'y touchera plus
             if kind == "brand" and {"prenom_decideur", "nom_decideur", "email_decideur"} & set(data):
                 _decideur_to_contact(pid)
         if body.get("status"):
@@ -283,6 +342,30 @@ def make_router(kind: str) -> APIRouter:
             execute(f"UPDATE tasks SET done_at = NOW() WHERE id = %s AND {col} = %s AND done_at IS NULL",
                     [str(body.task_id), str(pid)])
         return msg
+
+    if kind == "creator":
+        @router.post("/{pid}/tiktok")
+        def tiktok(pid: UUID, body: TikTok):
+            """TikTok n'a pas d'API de messages privés : rien n'est envoyé d'ici. « opened » et « copied » sont notés
+            au journal ; « sent » enregistre le message que l'humain a envoyé depuis l'appli TikTok (type tiktok_dm),
+            qui compte comme un contact (comme le bouton WhatsApp)."""
+            p = get_prospect(kind, pid)
+            if not p.get("tiktok_handle"):
+                raise HTTPException(400, "Ce créateur n'a pas de compte TikTok")
+            from routers.suppressions import prospect_exclusion
+            ex = prospect_exclusion(kind, p)
+            if ex:
+                raise HTTPException(409, f"Dans la liste d'exclusion ({ex['reason_label']} : {ex['value']}) : ne pas contacter.")
+            if body.action != "sent":
+                log(kind, pid, "tiktok", "Profil TikTok ouvert" if body.action == "opened" else "Message TikTok copié")
+                return {"ok": True}
+            msg = execute(
+                "INSERT INTO messages (type, direction, status, creator_id, body, sent_at) "
+                "VALUES ('tiktok_dm', 'outbound', 'sent', %s, %s, NOW()) RETURNING id, status",
+                [str(pid), (body.text or "").strip() or f"Message TikTok envoyé à @{p['tiktok_handle']}"])
+            if p["status"] in ("discovered", "qualified"):
+                set_status(kind, pid, p["status"], "contacted")
+            return msg
 
     @router.post("/{pid}/email", status_code=202)
     def send_email(pid: UUID, body: Email):
