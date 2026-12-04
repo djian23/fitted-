@@ -29,7 +29,7 @@ def main():
 
     logger.info("Jobs programmés :")
     for job in scheduler.get_jobs():
-        logger.info(f"  - {job.id}: {job.next_run_time}")
+        logger.info(f"  - {job.id}: {job.trigger}")
 
     scheduler.start()
 
