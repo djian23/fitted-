@@ -13,6 +13,7 @@ load_dotenv()
 import demo
 from db import DEMO, cursor, is_demo
 from routers import jobs, matching, messages, pipeline, prospects, searches, sequences, settings, stats, tasks
+from routers import contracts, sign, suppressions
 
 app = FastAPI(title="Fitted CRM API", version="2.0.0")
 
@@ -91,11 +92,12 @@ for prefix, router in [
     ("brands", prospects.make_router("brand")), ("creators", prospects.make_router("creator")),
     ("searches", searches.router), ("sequences", sequences.router), ("messages", messages.router),
     ("tasks", tasks.router), ("matching", matching.router), ("settings", settings.router), ("jobs", jobs.router),
-    ("demo", demo.router),
+    ("demo", demo.router), ("contracts", contracts.router), ("suppressions", suppressions.router),
 ]:
     app.include_router(router, prefix=f"/api/{prefix}", tags=[prefix], dependencies=admin)
 
 app.include_router(settings.public_router)
+app.include_router(sign.router)          # page publique de signature : le lien personnel tient lieu d'accès
 
 
 @app.get("/health")

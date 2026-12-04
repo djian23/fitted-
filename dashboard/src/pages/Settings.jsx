@@ -6,8 +6,9 @@ import { SectionHead, StatePill, errText } from '../components/settings/common'
 import MailSection from '../components/settings/MailSection'
 import ToolsSection from '../components/settings/ToolsSection'
 import AutomationsSection from '../components/settings/AutomationsSection'
+import SuppressionSection from '../components/settings/SuppressionSection'
 
-const SECTIONS = [['mail', 'Boîte mail', 'Mail'], ['outils', 'Outils de recherche', 'Outils'], ['automatisations', 'Automatisations', 'Automatisations'], ['acces', 'Accès', 'Accès']]
+const SECTIONS = [['mail', 'Boîte mail', 'Mail'], ['outils', 'Outils de recherche', 'Outils'], ['automatisations', 'Automatisations', 'Auto'], ['exclusions', 'Liste d’exclusion', 'Exclus'], ['acces', 'Accès', 'Accès']]
 const IDS = SECTIONS.map(s => s[0])
 
 // Retour de la connexion Google : /settings?mail=ok|refuse|expire|erreur
@@ -117,6 +118,7 @@ export default function Settings() {
       <section id="mail" className={show('mail')}><MailSection settings={settings} reload={reload} /></section>
       <section id="outils" className={show('outils')}><ToolsSection settings={settings} reload={reload} /></section>
       <section id="automatisations" className={show('automatisations')}><AutomationsSection settings={settings} /></section>
+      <section id="exclusions" className={show('exclusions')}><SuppressionSection /></section>
       <section id="acces" className={show('acces')}><Access /></section>
     </Page>
   )
@@ -125,8 +127,11 @@ export default function Settings() {
 /* ───────── État général ───────── */
 function Overview({ settings }) {
   const { mail, worker, secrets_ready: ready } = settings
+  const pauses = settings.pauses || {}
   const envMail = !mail.connected && worker.online && worker.mail
+  const until = (p) => new Date(p.until).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })
   const sending = !worker.online ? ['red', 'À l’arrêt', 'Le robot est hors ligne : rien ne part.']
+    : pauses.mail ? ['red', 'En pause', `Reprise ${until(pauses.mail)}.`]
     : !(mail.connected || worker.mail) ? ['amber', 'En attente', 'Connecte une boîte mail pour démarrer.']
     : ['green', 'Prêts', `Du lundi au vendredi, de 9 h à 18 h. ${mail.daily_limit} emails par jour au plus.`]
 
@@ -138,6 +143,17 @@ function Overview({ settings }) {
           Il manque la variable <code className="font-mono text-xs">SECRETS_KEY</code> sur Railway. Ajoute-la, avec la même valeur,
           dans les services <code className="font-mono text-xs">api</code> et <code className="font-mono text-xs">worker</code>
           {' '}(une longue phrase secrète de ton choix), puis recharge cette page.
+        </Alert>
+      )}
+      {pauses.mail && (
+        <Alert tone="error">
+          <b className="font-bold">Envois d’emails en pause jusqu’à {until(pauses.mail)}.</b>{' '}
+          {pauses.mail.message} Les prospects ne sont pas pénalisés : les envois reprennent tout seuls.
+        </Alert>
+      )}
+      {pauses.dm && (
+        <Alert tone="warn">
+          <b className="font-bold">Messages Instagram en pause jusqu’à {until(pauses.dm)}.</b> {pauses.dm.message}
         </Alert>
       )}
       <div className="grid gap-3 lg:grid-cols-3">

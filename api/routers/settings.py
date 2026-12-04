@@ -126,6 +126,14 @@ def get_settings(request: Request):
     worker_keys = worker.get("keys") or {}
     llm, _ = get_setting("llm_state")
     now = datetime.now(timezone.utc).isoformat()
+
+    def pause(key):
+        """Pause en cours d'un canal d'envoi (posée par le worker après un blocage), sinon None."""
+        h, _ = get_setting(key)
+        if (h.get("paused_until") or "") > now:
+            return {"state": h.get("state"), "message": h.get("message"), "at": h.get("at"), "until": h["paused_until"]}
+        return None
+
     return {
         "secrets_ready": vault.available(),
         "mail": {
@@ -138,6 +146,7 @@ def get_settings(request: Request):
                    "has_secret": bool(google_secret.get("client_secret") or os.environ.get("GMAIL_CLIENT_SECRET")),
                    "redirect_uri": f"{api_url(request)}/oauth/google/callback"},
         "integrations": {k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS},
+        "pauses": {"mail": pause("mail_health"), "dm": pause("dm_health")},
         "worker": {"online": online, "seen_at": seen, "mail": worker.get("mail", False)},
         "llm": {"models": llm.get("models", 0), "budget": int(os.environ.get("LLM_DAILY_REQUESTS", "45")),
                 "requests_today": llm.get("requests", 0) if llm.get("day") == now[:10] else 0, "calls_today": llm.get("calls", 0) if llm.get("day") == now[:10] else 0,
@@ -163,6 +172,7 @@ def save_smtp(body: SmtpSettings):
               "smtp_port": body.smtp_port, "imap_host": body.imap_host.strip(), "imap_port": body.imap_port,
               "connected_at": datetime.now(timezone.utc).isoformat()}
     set_setting("mail", public, {"password": password})
+    set_setting("mail_health", {"state": "ok"}, {})        # boîte reconnectée : on lève la pause éventuelle
     return {"ok": True, "warning": None if body.imap_host else "Sans serveur IMAP, les réponses ne seront pas détectées."}
 
 
@@ -233,6 +243,7 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
     set_setting("mail", {**keep, "mode": "google", "email": email.lower(),
                          "connected_at": datetime.now(timezone.utc).isoformat()},
                 {"refresh_token": tokens["refresh_token"]})
+    set_setting("mail_health", {"state": "ok"}, {})
     return RedirectResponse(f"{back}?mail=ok")
 
 
