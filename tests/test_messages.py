@@ -25,7 +25,7 @@ CASES = [
     ("brand", {"nom": "Atelier Perlimpin", "cite_par_createurs": 1},
      "J'ai vu qu'Atelier Perlimpin a déjà collaboré avec un profil Instagram que nous suivons"),
     ("brand", {"nom": "Maison Lune", "a_pub_meta": True, "nb_pubs_meta": 7, "signaux": ["code promo"]},
-     "J'ai vu que Maison Lune diffuse 7 publicités sur Instagram et Facebook"),
+     "J'ai repéré 7 publicités en cours pour Maison Lune sur Instagram et Facebook"),
     ("brand", {"nom": "Maison Lune", "a_pub_meta": True},
      "J'ai vu que Maison Lune fait déjà de la publicité sur Instagram et Facebook"),
     ("brand", {"nom": "Éclat", "signaux": ["Fait main", "Code promo"], "est_ecommerce": True, "domaine": "eclat.fr"},
@@ -88,7 +88,7 @@ def test_accroche_ia_always_wins():
 
 def test_footer_brand_vs_creator():
     brand, creator = seqs.footer("brand"), seqs.footer("creator")
-    assert brand == ("Vos coordonnées proviennent de votre site ou de vos pages publiques.\n"
+    assert brand == ("Votre adresse professionnelle a été trouvée ou déduite à partir de sources publiques (site, réseaux sociaux, registre des entreprises).\n"
                      "Si vous ne souhaitez plus recevoir de messages de Fitted, répondez simplement STOP.")
     assert creator == ("Tes coordonnées proviennent de ton profil public ou de ton site.\n"
                        "Si tu ne veux plus recevoir de messages de Fitted, réponds simplement STOP.")
@@ -163,7 +163,7 @@ def test_templates_cover_every_group(dashboard):
     for g in GROUPS:
         mine = [x for x in t if x["groupe"] == g]
         brand = [x for x in mine if x["cible"] == "brand" and x["canal"] == "email"]
-        assert brand and all([s["delay_days"] for s in x["steps"]] == [0, 4, 6] for x in brand), g        # J0, J+4, J+10
+        assert brand and all([s["delay_days"] for s in x["steps"]] == [0, 4, 10] for x in brand), g        # J0, J+4, J+14
         assert any(x["cible"] == "creator" and x["canal"] == "email" and len(x["steps"]) == 2 for x in mine), g
         assert any(x["cible"] == "creator" and x["canal"] == "instagram_dm" for x in mine), g
     encadres = {x["id"] for x in t if x["encadre"]}
@@ -221,7 +221,7 @@ def test_full_step_rendering_brand_and_creator(dashboard):
     mail = m.sent[0]
     body = mail.get_body(("plain",)).get_content().replace("\r\n", "\n").strip()
     assert mail["Subject"] == "créateurs bijoux pour Maison Lune"
-    assert body.startswith("Bonjour Camille,\n\nJ'ai vu que Maison Lune diffuse 4 publicités sur Instagram et Facebook. Une pièce")
+    assert body.startswith("Bonjour Camille,\n\nJ'ai repéré 4 publicités en cours pour Maison Lune sur Instagram et Facebook. Une pièce")
     assert "Je vous envoie 3 profils pour Maison Lune ?\n\nDavid\nFitted\n\n" + seqs.footer("brand") in body
     assert body.endswith(seqs.OPT_OUT) and seqs.OPT_OUT_CREATOR not in body
 

@@ -54,6 +54,12 @@ AVERT_ALCOOL = ("Secteur encadré : la publicité pour l’alcool est strictemen
 AVERT_FINANCE = (f"Secteur encadré : {_LOI_INFLUENCE} interdit ou encadre la promotion de certains produits financiers, "
                  f"dont les crypto-actifs. {_CADRE}")
 
+AVERT_ENFANTS = f"Secteur sensible : l’image des enfants sur les réseaux est encadrée (loi du 19 octobre 2020), et la publicité pour les laits infantiles est interdite. {_CADRE}"
+AVERT_ANIMAUX = f"Secteur encadré : la vente d’animaux en ligne est réglementée et {_LOI_INFLUENCE} interdit de promouvoir les animaux non domestiques. {_CADRE}"
+AVERT_JEUX = f"Public jeune : {_LOI_INFLUENCE} interdit de promouvoir les jeux d’argent auprès des mineurs ; vérifie l’âge de l’audience du créateur. {_CADRE}"
+AVERT_FORMATION = f"Secteur encadré : le démarchage pour le CPF est interdit, et {_LOI_INFLUENCE} encadre la promotion de certaines formations et conseils. {_CADRE}"
+AVERT_ECOLOGIE = f"Attention aux allégations environnementales : « neutre en carbone », « écologique »… sont encadrées par la loi Climat et résilience. {_CADRE}"
+
 DOMAINS = {
     # ───────── Mode & accessoires ─────────
     "mode": {
@@ -576,6 +582,7 @@ DOMAINS = {
     # ───────── Famille & animaux ─────────
     "famille": {
         "label": "Famille & enfants", "group": G_FAMILLE,
+        "avertissement": AVERT_ENFANTS,
         "hashtags": ["mamanblogueuse", "viedemaman", "viedefamille", "parentalite", "modeenfant", "mamande2", "mamande3",
                      "papapoule", "famillenombreuse", "educationbienveillante", "activitesenfants"],
         "ig": ["marque enfant", "vêtements enfant", "activités en famille", "mode enfant", "accessoires enfant"],
@@ -588,6 +595,7 @@ DOMAINS = {
     },
     "bebe": {
         "label": "Bébé & puériculture", "group": G_FAMILLE,
+        "avertissement": AVERT_ENFANTS,
         "hashtags": ["bebe", "jeunemaman", "futuremaman", "grossesse", "puericulture", "listedenaissance", "naissance",
                      "portagebebe", "allaitement", "couchelavables", "chambrebebe"],
         "ig": ["puériculture", "marque bébé", "vêtements bébé", "couches lavables", "portage bébé"],
@@ -601,6 +609,7 @@ DOMAINS = {
     },
     "jouets": {
         "label": "Jouets & jeux", "group": G_FAMILLE,
+        "avertissement": AVERT_ENFANTS,
         "hashtags": ["jouets", "jouetsenbois", "jouetseducatifs", "jeuxdesociete", "jeudesociete", "jeuxenfants", "montessori",
                      "activitemontessori", "ideecadeauenfant", "jouetsmadeinfrance"],
         "ig": ["jouets en bois", "jeux de société", "marque de jouets", "jouets éducatifs", "éditeur de jeux"],
@@ -613,6 +622,7 @@ DOMAINS = {
     },
     "animaux": {
         "label": "Animaux", "group": G_FAMILLE,
+        "avertissement": AVERT_ANIMAUX,
         "hashtags": ["chienfrance", "chatfrance", "dogloversfrance", "animauxdecompagnie", "monchien", "monchat", "chiot",
                      "chaton", "educationcanine", "toilettage"],
         "ig": ["accessoires pour chien", "marque animaux", "croquettes naturelles", "éducateur canin", "toilettage"],
@@ -688,6 +698,7 @@ DOMAINS = {
     },
     "jeuxvideo": {
         "label": "Jeux vidéo", "group": G_LOISIRS,
+        "avertissement": AVERT_JEUX,
         "hashtags": ["gamingfrance", "gamerfr", "setupgaming", "jeuxvideo", "jeuvideo", "gameuse", "streamerfr", "twitchfr",
                      "retrogaming", "esportfr"],
         "ig": ["accessoires gaming", "studio de jeux vidéo", "boutique jeux vidéo", "jeu indépendant", "chaise gaming"],
@@ -874,6 +885,7 @@ DOMAINS = {
     },
     "formation": {
         "label": "Formation & éducation", "group": G_SERVICES,
+        "avertissement": AVERT_FORMATION,
         "hashtags": ["formationenligne", "formation", "formationprofessionnelle", "reconversionprofessionnelle", "reconversion",
                      "elearning", "coursenligne", "soutienscolaire", "apprendrelanglais", "vieetudiante"],
         "ig": ["formation en ligne", "organisme de formation", "soutien scolaire", "école de langues", "cours en ligne"],
@@ -912,6 +924,7 @@ DOMAINS = {
     # ───────── Engagé & local ─────────
     "ecologie": {
         "label": "Écologie & zéro déchet", "group": G_ENGAGE,
+        "avertissement": AVERT_ECOLOGIE,
         "hashtags": ["zerodechet", "zerowastefrance", "ecoresponsable", "ecologie", "consommationresponsable", "consommerautrement",
                      "vrac", "reutilisable", "developpementdurable", "upcycling", "recyclage"],
         "ig": ["marque écoresponsable", "zéro déchet", "cosmétiques solides", "produits réutilisables", "mode durable"],

@@ -11,6 +11,11 @@ const G = [
 const CADRE = 'Vérifie le cadre légal avant de proposer une collaboration.'
 const LOI_INFLUENCE = 'la loi du 9 juin 2023 sur l’influence commerciale'
 const W = {
+  enfants: `Secteur sensible : l’image des enfants sur les réseaux est encadrée (loi du 19 octobre 2020), et la publicité pour les laits infantiles est interdite. ${CADRE}`,
+  animaux: `Secteur encadré : la vente d’animaux en ligne est réglementée et ${LOI_INFLUENCE} interdit de promouvoir les animaux non domestiques. ${CADRE}`,
+  jeux: `Public jeune : ${LOI_INFLUENCE} interdit de promouvoir les jeux d’argent auprès des mineurs ; vérifie l’âge de l’audience du créateur. ${CADRE}`,
+  formation: `Secteur encadré : le démarchage pour le CPF est interdit, et ${LOI_INFLUENCE} encadre la promotion de certaines formations et conseils. ${CADRE}`,
+  ecologie: `Attention aux allégations environnementales : « neutre en carbone », « écologique »… sont encadrées par la loi Climat et résilience. ${CADRE}`,
   sante: `Secteur encadré : la publicité des professionnels de santé est réglementée, et ${LOI_INFLUENCE} interdit aux influenceurs de promouvoir la médecine et la chirurgie esthétiques. ${CADRE}`,
   soignants: `Secteur sensible : la publicité des professionnels de santé est réglementée. ${CADRE}`,
   pharmacie: `Secteur encadré : la publicité pour les médicaments et les produits de santé est réglementée, et les allégations de santé sont contrôlées. ${CADRE}`,
@@ -68,17 +73,17 @@ export const DOMAINS = [
   { slug: 'cuisine',          label: 'Cuisine & arts de la table', group: G[4] },
   { slug: 'electromenager',   label: 'Électroménager', group: G[4] },
   // Famille & animaux
-  { slug: 'famille',          label: 'Famille & enfants', group: G[5] },
-  { slug: 'bebe',             label: 'Bébé & puériculture', group: G[5] },
-  { slug: 'jouets',           label: 'Jouets & jeux', group: G[5] },
-  { slug: 'animaux',          label: 'Animaux', group: G[5] },
+  { slug: 'famille',          label: 'Famille & enfants', group: G[5], warning: W.enfants },
+  { slug: 'bebe',             label: 'Bébé & puériculture', group: G[5], warning: W.enfants },
+  { slug: 'jouets',           label: 'Jouets & jeux', group: G[5], warning: W.enfants },
+  { slug: 'animaux',          label: 'Animaux', group: G[5], warning: W.animaux },
   // Sport & loisirs
   { slug: 'sport',            label: 'Sport', group: G[6] },
   { slug: 'fitness',          label: 'Fitness & coaching', group: G[6] },
   { slug: 'outdoor',          label: 'Outdoor & rando', group: G[6] },
   { slug: 'velo',             label: 'Vélo', group: G[6] },
   { slug: 'glisse',           label: 'Sports de glisse', group: G[6] },
-  { slug: 'jeuxvideo',        label: 'Jeux vidéo', group: G[6] },
+  { slug: 'jeuxvideo',        label: 'Jeux vidéo', group: G[6], warning: W.jeux },
   { slug: 'livres',           label: 'Livres & culture', group: G[6] },
   { slug: 'musique',          label: 'Musique', group: G[6] },
   { slug: 'photo',            label: 'Photo & vidéo', group: G[6] },
@@ -95,11 +100,11 @@ export const DOMAINS = [
   { slug: 'immobilier',       label: 'Immobilier', group: G[8] },
   { slug: 'auto',             label: 'Automobile & moto', group: G[8] },
   { slug: 'finance',          label: 'Finance & assurance', group: G[8], warning: W.finance },
-  { slug: 'formation',        label: 'Formation & éducation', group: G[8] },
+  { slug: 'formation',        label: 'Formation & éducation', group: G[8], warning: W.formation },
   { slug: 'emploi',           label: 'Emploi & RH', group: G[8] },
   { slug: 'b2b',              label: 'Services B2B', group: G[8] },
   // Engagé & local
-  { slug: 'ecologie',         label: 'Écologie & zéro déchet', group: G[9] },
+  { slug: 'ecologie',         label: 'Écologie & zéro déchet', group: G[9], warning: W.ecologie },
   { slug: 'associations',     label: 'Associations & causes', group: G[9] },
   { slug: 'artisans',         label: 'Artisanat & made in France', group: G[9] },
 ]

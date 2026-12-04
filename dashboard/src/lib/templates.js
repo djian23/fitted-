@@ -22,7 +22,7 @@ export const DEFAULT_DELAY = 3   // le worker applique 3 jours si le délai d'un
 export const OPT_OUT = 'Si vous ne souhaitez plus recevoir de messages de Fitted, répondez simplement STOP.'
 export const OPT_OUT_CREATOR = 'Si tu ne veux plus recevoir de messages de Fitted, réponds simplement STOP.'
 export const ORIGIN = {
-  brand: 'Vos coordonnées proviennent de votre site ou de vos pages publiques.',
+  brand: 'Votre adresse professionnelle a été trouvée ou déduite à partir de sources publiques (site, réseaux sociaux, registre des entreprises).',
   creator: 'Tes coordonnées proviennent de ton profil public ou de ton site.',
 }
 /** Pied d'un email de séquence pour une cible ('brand' | 'creator'). */
@@ -149,7 +149,7 @@ export function accroche(kind, p, label) {
     if (cites > 1) return `J'ai vu ${que(nom)} a déjà collaboré avec ${cites} profils Instagram que nous suivons`
     if (p.a_pub_meta) {
       const pubs = Math.trunc(num(p.nb_pubs_meta))
-      if (pubs > 1) return `J'ai vu ${que(nom)} diffuse ${pubs} publicités sur Instagram et Facebook`
+      if (pubs > 1) return `J'ai repéré ${pubs} publicités en cours pour ${nom} sur Instagram et Facebook`
       return `J'ai vu ${que(nom)} fait déjà de la publicité sur Instagram et Facebook`
     }
     for (const [pattern, fait] of BRAND_SIGNALS) {
@@ -350,7 +350,7 @@ export function sampleProspect(kind, domain, profileId) {
 
 /* ───────── Bibliothèque de modèles ─────────
    Règles (rapport commercial, § 3) :
-   - marques : vouvoiement, 3 emails (J0, J+4, J+10) ; créateurs : tutoiement, 2 emails (J0, J+5) ou 2 DM courts ;
+   - marques : vouvoiement, 3 emails (J0, J+4, J+14) ; créateurs : tutoiement, 2 emails (J0, J+5) ou 2 DM courts ;
    - premier message de moins de 90 mots, une seule idée propre au secteur, une seule question d'intérêt à la fin ;
    - relances courtes qui apportent quelque chose (un exemple de profil, un moment de l'année), dernier message de rupture poli ;
    - aucun tarif, aucun chiffre de résultat, aucun nom de client ; secteurs encadrés : ton prudent, aucune promesse de résultat ;
@@ -368,7 +368,7 @@ const ASK_AGAIN = 'Voulez-vous que je vous en sélectionne trois ?'
 const ASK_CAREFUL = 'Est-ce un sujet pour {marque} en ce moment ?'
 const ASK_CAREFUL_AGAIN = 'Voulez-vous que je vous envoie deux ou trois profils de ce type ?'
 
-/** Séquence marque : J0 accroche + problème + offre + question ; J+4 un exemple concret ; J+10 rupture avec le bon moment. */
+/** Séquence marque : J0 accroche + problème + offre + question ; J+4 un exemple concret ; J+14 rupture avec le bon moment. */
 function marque({ id, groupe, domaine, domaines, titre, court, resume, sujet, probleme, offre, exemple, moment,
   question = ASK, question2 = ASK_AGAIN, encadre = false }) {
   return {
@@ -377,7 +377,7 @@ function marque({ id, groupe, domaine, domaines, titre, court, resume, sujet, pr
     steps: [
       email(sujet, `Bonjour {prenom},\n\n{accroche}. ${probleme}\n\n${offre}\n\n${question}`),
       email('', `Bonjour {prenom},\n\n${exemple}\n\n${question2}`, 4),
-      email('', `Bonjour {prenom},\n\nJe n’insiste pas davantage. ${moment}. Si le sujet revient pour {marque}, il suffit de répondre à ce message et je vous envoie des profils.\n\nPréférez-vous que je revienne vers vous dans quelques mois ?`, 6),
+      email('', `Bonjour {prenom},\n\nJe n’insiste pas davantage. ${moment}. Si le sujet revient pour {marque}, il suffit de répondre à ce message et je vous envoie des profils.\n\nPréférez-vous que je revienne vers vous dans quelques mois ?`, 10),
     ],
   }
 }

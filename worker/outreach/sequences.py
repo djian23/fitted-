@@ -22,7 +22,7 @@ CLOSED = ("replied", "meeting", "signed", "registered", "lost")
 # Elles évitent volontairement les tournures repérées comme négatives (« ne plus recevoir », « désinscri »…).
 OPT_OUT = "Si vous ne souhaitez plus recevoir de messages de Fitted, répondez simplement STOP."
 OPT_OUT_CREATOR = "Si tu ne veux plus recevoir de messages de Fitted, réponds simplement STOP."
-ORIGIN = {"brand": "Vos coordonnées proviennent de votre site ou de vos pages publiques.",
+ORIGIN = {"brand": "Votre adresse professionnelle a été trouvée ou déduite à partir de sources publiques (site, réseaux sociaux, registre des entreprises).",
           "creator": "Tes coordonnées proviennent de ton profil public ou de ton site."}
 FOOTER_LINES = (ORIGIN["brand"], OPT_OUT, ORIGIN["creator"], OPT_OUT_CREATOR)
 
@@ -105,7 +105,7 @@ def accroche(kind: str, p: dict, label: str) -> str:
         if p.get("a_pub_meta"):
             pubs = int(_num(p.get("nb_pubs_meta")))
             if pubs > 1:
-                return f"J'ai vu {_que(nom)} diffuse {pubs} publicités sur Instagram et Facebook"
+                return f"J'ai repéré {pubs} publicités en cours pour {nom} sur Instagram et Facebook"
             return f"J'ai vu {_que(nom)} fait déjà de la publicité sur Instagram et Facebook"
         for pattern, fait in BRAND_SIGNALS:
             if any(re.search(pattern, s) for s in signaux):
