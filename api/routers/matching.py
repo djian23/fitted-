@@ -76,10 +76,10 @@ def pitch(brand: dict, creator: dict) -> dict:
                f"créateur de contenu {dom}{' à ' + creator['ville'] if creator.get('ville') else ''}"
                + (f" ({', '.join(facts)})." if facts else ".")]
     if partners:
-        lines_b.append(f"Il a déjà collaboré avec {' et '.join('@' + p for p in partners)}, donc il connaît l'exercice.")
+        lines_b.append(f"Ce profil a déjà collaboré avec {' et '.join('@' + p for p in partners)} et connaît donc l'exercice.")
     same_city = brand.get("ville") and (brand["ville"] or "").lower() == (creator.get("ville") or "").lower()
     if same_city:
-        lines_b.append(f"Il est basé à {brand['ville']}, comme vous : un tournage en boutique ou sur place est possible.")
+        lines_b.append(f"Ce profil est basé à {brand['ville']}, comme vous : un tournage en boutique ou sur place est possible.")
     lines_b += ["Son audience correspond à votre univers et à vos clients.", "",
                 "Souhaitez-vous que je vous envoie son profil détaillé et ses tarifs ?"]
     lines_c = [f"Salut{' ' + c_prenom if c_prenom else ''},", "",

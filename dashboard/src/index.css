@@ -21,7 +21,7 @@
 
 @layer components {
   .card {
-    @apply bg-s1 border border-white/8 rounded-r;
+    @apply bg-s1 border border-white/10 rounded-r2;
   }
   .card2 {
     @apply bg-s2 border border-white/8 rounded-r;
@@ -37,6 +37,33 @@
   }
   .btn-white {
     @apply btn bg-white border-white text-bg hover:bg-[#E8E9EE];
+  }
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs rounded-[10px];
+  }
+  .btn-danger {
+    @apply btn bg-transparent border-red/40 text-red hover:bg-red/10 disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+  /* Sélecteur segmenté, KPI et puces : repris du site fitted.fr */
+  .seg {
+    @apply inline-flex p-1 rounded-[14px] bg-s1 border border-white/10 gap-1;
+  }
+  .seg > button {
+    @apply px-3.5 py-2 sm:py-1.5 rounded-[10px] text-sm font-bold text-tx2 transition-colors whitespace-nowrap hover:text-white;
+  }
+  .seg > button[aria-pressed="true"] {
+    @apply bg-white text-bg hover:text-bg;
+  }
+  .kpi {
+    @apply bg-s2 border border-white/10 rounded-[14px] p-4 flex flex-col gap-1 min-w-0;
+  }
+  .kpi > span { @apply text-[13px] text-tx2 leading-snug; }
+  .kpi > b { @apply text-[26px] leading-tight font-extrabold tracking-tight tabular-nums text-white; }
+  .chip {
+    @apply inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border border-white/10 text-tx2 whitespace-nowrap;
+  }
+  .link {
+    @apply text-blue-l hover:text-blue-t underline-offset-2 hover:underline;
   }
   .label {
     @apply font-mono text-xs uppercase tracking-widest text-tx3;

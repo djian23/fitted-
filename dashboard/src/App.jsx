@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react'
-import { Routes, Route } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { api, auth } from './api'
-import Sidebar, { Logo } from './components/Sidebar'
+import Logo from './components/Logo'
+import Sidebar from './components/Sidebar'
+import { ProspectProvider } from './components/prospect-context'
 import Dashboard from './pages/Dashboard'
-import Brands from './pages/Brands'
-import Creators from './pages/Creators'
+import Search from './pages/Search'
+import Prospects from './pages/Prospects'
+import Clients from './pages/Clients'
+import Matching from './pages/Matching'
 import Inbox from './pages/Inbox'
+import Tasks from './pages/Tasks'
 import Sequences from './pages/Sequences'
-import Jobs from './pages/Jobs'
+import Settings from './pages/Settings'
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.get()))
@@ -22,26 +27,35 @@ export default function App() {
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   return (
-    <div className="md:flex min-h-screen bg-bg">
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-bg/80 backdrop-blur border-b border-white/8">
-        <Logo />
-        <button onClick={() => setMenuOpen(true)} className="p-2 -mr-2 text-tx2 hover:text-white" aria-label="Ouvrir le menu">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-        </button>
-      </header>
-      {menuOpen && <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMenuOpen(false)} />}
-      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
-      <main className="flex-1 min-w-0">
-        <Routes>
-          <Route path="/"          element={<Dashboard />} />
-          <Route path="/brands"    element={<Brands />} />
-          <Route path="/creators"  element={<Creators />} />
-          <Route path="/inbox"     element={<Inbox />} />
-          <Route path="/sequences" element={<Sequences />} />
-          <Route path="/jobs"      element={<Jobs />} />
-        </Routes>
-      </main>
-    </div>
+    <ProspectProvider>
+      <div className="md:flex min-h-screen bg-bg">
+        <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-bg/85 backdrop-blur border-b border-white/8">
+          <Logo size={24} />
+          <button onClick={() => setMenuOpen(true)} className="p-2 -mr-2 text-tx2 hover:text-white" aria-label="Ouvrir le menu">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+        </header>
+        {menuOpen && <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMenuOpen(false)} />}
+        <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
+        <main className="flex-1 min-w-0">
+          <Routes>
+            <Route path="/"          element={<Dashboard />} />
+            <Route path="/search"    element={<Search />} />
+            <Route path="/prospects" element={<Prospects />} />
+            <Route path="/clients"   element={<Clients />} />
+            <Route path="/matching"  element={<Matching />} />
+            <Route path="/inbox"     element={<Inbox />} />
+            <Route path="/tasks"     element={<Tasks />} />
+            <Route path="/sequences" element={<Sequences />} />
+            <Route path="/settings"  element={<Settings />} />
+            <Route path="/brands"    element={<Navigate to="/prospects?type=brand" replace />} />
+            <Route path="/creators"  element={<Navigate to="/prospects?type=creator" replace />} />
+            <Route path="/jobs"      element={<Navigate to="/settings" replace />} />
+            <Route path="*"          element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+      </div>
+    </ProspectProvider>
   )
 }
 
@@ -67,22 +81,12 @@ function Login({ onSuccess }) {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-bg px-4">
-      <form onSubmit={submit} className="card p-8 w-full max-w-sm space-y-5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-blue flex items-center justify-center">
-            <span className="text-white font-black">f</span>
-          </div>
-          <div>
-            <p className="text-base font-extrabold text-white leading-none">fitted</p>
-            <p className="label mt-1">admin</p>
-          </div>
-        </div>
+      <form onSubmit={submit} className="card p-7 sm:p-8 w-full max-w-sm space-y-5">
+        <Logo size={32} />
+        <p className="text-sm text-tx2">Le CRM de l’équipe : prospection, relances, suivi et matching.</p>
         <div>
-          <label className="label block mb-1.5" htmlFor="key">Clé admin</label>
-          <input
-            id="key" type="password" className="input" autoFocus required
-            value={key} onChange={e => setKey(e.target.value)}
-          />
+          <label className="label block mb-1.5" htmlFor="key">Clé d’accès</label>
+          <input id="key" type="password" className="input" autoFocus required value={key} onChange={e => setKey(e.target.value)} />
         </div>
         {error && <p className="text-sm text-red">{error}</p>}
         <button type="submit" className="btn-blue w-full" disabled={loading || !key.trim()}>

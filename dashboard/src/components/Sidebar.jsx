@@ -1,100 +1,104 @@
+import { useCallback, useEffect, useState } from 'react'
 import { NavLink } from 'react-router-dom'
-import { auth } from '../api'
+import { api, auth } from '../api'
+import Logo from './Logo'
+import { useOnChanged } from './ui'
 
-const links = [
-  { to: '/',          label: 'Vue d\'ensemble', icon: HomeIcon },
-  { to: '/brands',    label: 'Marques',         icon: BuildingIcon },
-  { to: '/creators',  label: 'Créateurs',       icon: SparkleIcon },
-  { to: '/inbox',     label: 'Inbox',           icon: InboxIcon },
-  { to: '/sequences', label: 'Séquences',       icon: ListIcon },
-  { to: '/jobs',      label: 'Jobs',            icon: CogIcon },
+const GROUPS = [
+  ['Pilotage', [
+    { to: '/',          label: 'Vue d’ensemble', icon: 'home' },
+    { to: '/tasks',     label: 'À faire',        icon: 'check', badge: 'tasks_due' },
+  ]],
+  ['Prospection', [
+    { to: '/search',    label: 'Recherche',      icon: 'search' },
+    { to: '/prospects', label: 'Prospects',      icon: 'users' },
+    { to: '/clients',   label: 'Clients',        icon: 'star' },
+    { to: '/matching',  label: 'Matching',       icon: 'link' },
+  ]],
+  ['Échanges', [
+    { to: '/inbox',     label: 'Messages',       icon: 'inbox', badge: 'unread_positive' },
+    { to: '/sequences', label: 'Séquences',      icon: 'list' },
+  ]],
+  ['Configuration', [
+    { to: '/settings',  label: 'Réglages',       icon: 'cog' },
+  ]],
 ]
 
-export function Logo() {
-  return (
-    <div className="flex items-center gap-2.5">
-      <div className="w-8 h-8 rounded-xl bg-blue flex items-center justify-center shrink-0">
-        <span className="text-white text-sm font-black tracking-tighter">f</span>
-      </div>
-      <div className="leading-none">
-        <span className="text-sm font-extrabold text-white tracking-tight">fitted</span>
-        <span className="ml-1.5 font-mono text-[10px] text-tx3 uppercase tracking-wider">admin</span>
-      </div>
-    </div>
-  )
-}
-
 export default function Sidebar({ open, onClose }) {
+  const [counts, setCounts] = useState({})
+  const load = useCallback(() => { api.stats(30).then(setCounts).catch(() => {}) }, [])
+  useEffect(() => {
+    load()
+    const t = setInterval(load, 60_000)
+    return () => clearInterval(t)
+  }, [load])
+  useOnChanged(load)
+
   return (
     <aside
       className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] bg-s1 border-r border-white/8 flex flex-col
         transition-transform duration-200 ease-out ${open ? 'translate-x-0' : '-translate-x-full'}
-        md:sticky md:top-0 md:z-auto md:w-56 md:max-w-none md:h-screen md:translate-x-0 md:shrink-0`}
+        md:sticky md:top-0 md:z-auto md:w-60 md:max-w-none md:h-screen md:translate-x-0 md:shrink-0`}
       aria-label="Navigation"
     >
-      <div className="px-5 py-5 border-b border-white/8 flex items-center justify-between">
+      <div className="px-5 h-16 border-b border-white/8 flex items-center justify-between shrink-0">
         <Logo />
         <button onClick={onClose} className="md:hidden p-2 -mr-2 text-tx2 hover:text-white" aria-label="Fermer le menu">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
-        <p className="px-3 pb-2 label">Prospection</p>
-        {links.slice(0, 4).map(l => <SideLink key={l.to} {...l} onClick={onClose} />)}
-        <p className="px-3 pt-5 pb-2 label">Automation</p>
-        {links.slice(4).map(l => <SideLink key={l.to} {...l} onClick={onClose} />)}
+      <nav className="flex-1 px-3 py-4 overflow-y-auto">
+        {GROUPS.map(([title, links]) => (
+          <div key={title} className="mb-5 space-y-0.5">
+            <p className="px-3 pb-1.5 label !text-[10px]">{title}</p>
+            {links.map(l => <SideLink key={l.to} {...l} count={l.badge ? counts[l.badge] : 0} onClick={onClose} />)}
+          </div>
+        ))}
       </nav>
 
-      <div className="px-4 py-3 border-t border-white/8 flex items-center justify-between">
-        <p className="font-mono text-[10px] text-tx3">fitted.fr · v1.0</p>
-        <button onClick={auth.clear} className="text-xs font-semibold text-tx2 hover:text-white transition-colors py-1">
-          Déconnexion
-        </button>
+      <div className="px-4 py-3 border-t border-white/8 flex items-center justify-between shrink-0">
+        <a href="https://fitted.fr" target="_blank" rel="noreferrer" className="font-mono text-[10px] text-tx3 hover:text-tx2">fitted.fr</a>
+        <button onClick={auth.clear} className="text-xs font-semibold text-tx2 hover:text-white transition-colors py-1">Déconnexion</button>
       </div>
     </aside>
   )
 }
 
-function SideLink({ to, label, icon: Icon, onClick }) {
+function SideLink({ to, label, icon, count, onClick }) {
   return (
     <NavLink
-      to={to}
-      end={to === '/'}
-      onClick={onClick}
+      to={to} end={to === '/'} onClick={onClick}
       className={({ isActive }) =>
         `flex items-center gap-3 px-3 py-2.5 md:py-2 rounded-xl text-[15px] md:text-sm font-semibold transition-colors ${
-          isActive
-            ? 'bg-white/8 text-white'
-            : 'text-tx2 hover:bg-white/5 hover:text-white'
-        }`
-      }
+          isActive ? 'bg-white/8 text-white' : 'text-tx2 hover:bg-white/5 hover:text-white'}`}
     >
       {({ isActive }) => (
         <>
-          <Icon size={16} className={isActive ? 'text-blue-l' : 'text-tx3'} />
-          {label}
+          <Icon name={icon} className={isActive ? 'text-blue-l' : 'text-tx3'} />
+          <span className="flex-1">{label}</span>
+          {count > 0 && <span className="font-mono text-[11px] px-1.5 min-w-[20px] text-center rounded-full bg-blue text-white tabular-nums">{count}</span>}
         </>
       )}
     </NavLink>
   )
 }
 
-function HomeIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+const PATHS = {
+  home:   <><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></>,
+  check:  <><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></>,
+  search: <><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></>,
+  users:  <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
+  star:   <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>,
+  link:   <><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></>,
+  inbox:  <><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></>,
+  list:   <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>,
+  cog:    <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></>,
 }
-function BuildingIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
-}
-function SparkleIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-}
-function InboxIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
-}
-function ListIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-}
-function CogIcon({ size, className }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+function Icon({ name, className }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`} aria-hidden="true">
+      {PATHS[name]}
+    </svg>
+  )
 }

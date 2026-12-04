@@ -1,55 +1,35 @@
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts'
+import { fmtInt, fmtPct } from './ui'
 
-const STATUS_META = {
-  discovered: { label: 'Découverts',  fill: 'rgba(46,68,255,0.15)' },
-  qualified:  { label: 'Qualifiés',   fill: 'rgba(46,68,255,0.35)' },
-  contacted:  { label: 'Contactés',   fill: 'rgba(46,68,255,0.60)' },
-  replied:    { label: 'Répondus',    fill: '#2E44FF' },
-  meeting:    { label: 'RDV',         fill: '#8D99FF' },
-  signed:     { label: 'Signés',      fill: '#10B981' },
-  registered: { label: 'Inscrits',    fill: '#10B981' },
-}
+const rate = (n, base) => (base ? Math.round((n / base) * 1000) / 10 : null)
 
-function CustomTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null
-  const { label, count } = payload[0].payload
+/**
+ * Entonnoir : une barre par étape, avec le taux de passage depuis l'étape précédente.
+ * steps = [{ key, label, count }] dans l'ordre du parcours.
+ */
+export default function FunnelChart({ steps = [] }) {
+  const max = Math.max(...steps.map(s => s.count), 1)
   return (
-    <div className="bg-s2 border border-white/10 rounded-xl px-3 py-2 text-sm shadow-xl">
-      <p className="font-semibold text-white">{label}</p>
-      <p className="text-tx3 font-mono">{count} prospects</p>
-    </div>
-  )
-}
-
-export default function FunnelChart({ data = [], title }) {
-  const enriched = data.map(d => ({
-    ...d,
-    label: STATUS_META[d.stage]?.label || d.stage,
-    fill:  STATUS_META[d.stage]?.fill || 'rgba(46,68,255,0.3)',
-  }))
-
-  return (
-    <div className="card p-4 sm:p-5">
-      <h3 className="text-sm font-bold text-white mb-4 sm:mb-5">{title}</h3>
-      {data.length === 0 ? (
-        <div className="h-36 flex items-center justify-center text-sm text-tx3">Aucune donnée</div>
-      ) : (
-        <ResponsiveContainer width="100%" height={160}>
-          <BarChart data={enriched} layout="vertical" margin={{ left: 0, right: 36, top: 0, bottom: 0 }}>
-            <XAxis type="number" hide />
-            <YAxis
-              type="category" dataKey="label" width={82}
-              tick={{ fontSize: 12, fill: '#A3A7B4', fontFamily: 'Plus Jakarta Sans' }}
-              axisLine={false} tickLine={false}
-            />
-            <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(255,255,255,0.03)' }} />
-            <Bar dataKey="count" radius={[0, 6, 6, 0]} maxBarSize={22} minPointSize={3}>
-              {enriched.map((e, i) => <Cell key={i} fill={e.fill} />)}
-              <LabelList dataKey="count" position="right" style={{ fill: '#A3A7B4', fontSize: 12, fontFamily: 'JetBrains Mono' }} />
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      )}
+    <div>
+      <div className="grid grid-cols-[84px_1fr_40px_56px] sm:grid-cols-[96px_1fr_48px_64px] items-center gap-x-3 gap-y-2.5">
+        <span className="label !text-[10px] col-span-2">Étape</span>
+        <span className="label !text-[10px] text-right">Nb</span>
+        <span className="label !text-[10px] text-right">Passage</span>
+        {steps.map((s, i) => {
+          const pass = i ? rate(s.count, steps[i - 1].count) : null
+          return (
+            <div key={s.key} className="contents">
+              <span className="text-[13px] text-tx2 leading-tight">{s.label}</span>
+              <span className="h-3 min-w-0" title={`${s.label} : ${fmtInt(s.count)}`}>
+                <span className="block h-full bg-blue rounded-r-[4px]"
+                      style={{ width: s.count ? `max(3px, ${(s.count / max) * 100}%)` : 0 }} />
+              </span>
+              <b className="font-mono text-sm font-bold text-white tabular-nums text-right">{fmtInt(s.count)}</b>
+              <span className="font-mono text-xs text-tx3 tabular-nums text-right">{pass == null ? '—' : fmtPct(pass)}</span>
+            </div>
+          )
+        })}
+      </div>
+      <p className="text-xs text-tx3 mt-3.5">Passage : part de l’étape précédente qui est arrivée à cette étape.</p>
     </div>
   )
 }

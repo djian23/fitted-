@@ -1,0 +1,280 @@
+import { useState } from 'react'
+import { api, notifyChanged } from '../../api'
+import { DOMAINS, SOURCE_LABELS, domainLabel } from '../../lib/domains'
+import { Alert, Field, Kpi, Section, fmtDate, fmtInt, fmtNum, fmtPct, timeAgo } from '../ui'
+import { CopyIcon, ExtLink, Icon, dayShort, instaUrl, telUrl, webLabel, webUrl } from './outils'
+
+const has = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
+const yesNo = (v) => (v == null ? null : v ? 'Oui' : 'Non')
+
+function country(code) {
+  try { return new Intl.DisplayNames(['fr'], { type: 'region' }).of(code) || code } catch { return code }
+}
+
+/* ───────── Chiffres clés ───────── */
+export function KeyFigures({ kind, p, timeline }) {
+  const last = timeline.find(t => t.kind === 'message' && (t.status === 'sent' || t.status === 'received'))
+  const items = kind === 'brand'
+    ? [
+        has(p.instagram_followers) && { label: 'Abonnés Instagram', value: fmtNum(p.instagram_followers) },
+        has(p.note_google) && { label: 'Note Google', value: Number(p.note_google).toLocaleString('fr-FR'), sub: has(p.avis_google) ? `${fmtInt(p.avis_google)} avis` : null },
+        { label: 'Score', value: `${p.score ?? 0}/5`, tone: p.score >= 4 ? 'blue' : undefined },
+      ]
+    : [
+        { label: 'Abonnés', value: fmtNum(p.followers) },
+        { label: 'Engagement', value: fmtPct(p.engagement_rate), tone: Number(p.engagement_rate) >= 3 ? 'green' : undefined },
+        { label: 'Vues moyennes', value: fmtNum(p.avg_views) },
+        { label: 'Likes moyens', value: fmtNum(p.avg_likes) },
+        { label: 'Partenariats', value: fmtInt(p.partenariats_count ?? 0) },
+      ]
+  items.push(last
+    ? { label: 'Dernier échange', value: dayShort(last.at), tone: last.direction === 'inbound' ? 'green' : undefined,
+        sub: `${last.direction === 'inbound' ? 'Reçu' : 'Envoyé'} ${timeAgo(last.at)}` }
+    : { label: 'Dernier échange', value: '—', sub: 'Jamais contacté' })
+  const list = items.filter(Boolean)
+  const cols = list.length === 4 ? 'sm:grid-cols-4' : list.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+  return (
+    <div className={`grid grid-cols-2 ${cols} gap-2.5`}>
+      {list.map(k => <Kpi key={k.label} {...k} />)}
+    </div>
+  )
+}
+
+/* ───────── Coordonnées et infos (lecture) ───────── */
+function Mail({ value }) {
+  return <><a href={`mailto:${value}`} className="link break-all">{value}</a><CopyIcon text={value} label="Copier l’email" /></>
+}
+function Phone({ value }) {
+  return <><a href={telUrl(value)} className="link tabular-nums">{value}</a><CopyIcon text={value} label="Copier le téléphone" /></>
+}
+
+function brandGroups(p) {
+  const decideur = [p.prenom_decideur, p.nom_decideur].filter(Boolean).join(' ')
+  return [
+    ['Contact', [
+      ['Site web', p.domaine, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['Email de contact', p.email_contact, v => <Mail value={v} />],
+      ['Décideur', decideur],
+      ['Email du décideur', p.email_decideur, v => <Mail value={v} />],
+      ['Téléphone', p.telephone, v => <Phone value={v} />],
+      ['Instagram', p.instagram_handle || (has(p.instagram_followers) ? '' + p.instagram_followers : null), () => (
+        <span>
+          {p.instagram_handle && <ExtLink href={instaUrl(p.instagram_handle)}>@{p.instagram_handle}</ExtLink>}
+          {has(p.instagram_followers) && <span className="text-tx2 tabular-nums">{p.instagram_handle && ' · '}{fmtInt(p.instagram_followers)} abonnés</span>}
+        </span>
+      )],
+      ['LinkedIn', p.linkedin_url, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+    ]],
+    ['Entreprise', [
+      ['Ville', p.ville],
+      ['Adresse', p.adresse, v => <ExtLink href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v)}`}>{v}</ExtLink>],
+      ['Catégorie', p.categorie],
+      ['Description', p.description],
+      ['Note Google', p.note_google, v => <span className="tabular-nums">{Number(v).toLocaleString('fr-FR')} / 5{has(p.avis_google) && ` · ${fmtInt(p.avis_google)} avis`}</span>],
+      ['Vente en ligne', yesNo(p.est_ecommerce)],
+      ['Pub Meta', yesNo(p.a_pub_meta)],
+      ['SIREN', p.siren, v => <span className="font-mono tabular-nums">{v}</span>],
+      ['Code NAF', p.code_naf, v => <span className="font-mono">{v}</span>],
+      ['Date de création', p.date_creation, v => fmtDate(v)],
+    ]],
+    ['Suivi', [
+      ['Source', p.source, v => SOURCE_LABELS[v] || v],
+      ['Ajoutée le', p.created_at, v => fmtDate(v)],
+      ['Dernier enrichissement', p.enriched_at, v => fmtDate(v)],
+      ['Note', p.notes, v => <span className="whitespace-pre-wrap">{v}</span>],
+    ]],
+  ]
+}
+
+function creatorGroups(p) {
+  return [
+    ['Contact', [
+      ['Instagram', p.instagram_handle, v => <ExtLink href={instaUrl(v)}>@{v}</ExtLink>],
+      ['Email', p.email, v => <Mail value={v} />],
+      ['Téléphone', p.telephone, v => <Phone value={v} />],
+      ['Site ou lien', p.website, v => <ExtLink href={webUrl(v)}>{webLabel(v)}</ExtLink>],
+      ['Ville', p.ville],
+      ['Pays', p.pays, v => country(v)],
+    ]],
+    ['Audience', [
+      ['Abonnés', p.followers, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Abonnements', p.following, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Publications', p.media_count, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Taux d’engagement', p.engagement_rate, v => <span className="tabular-nums">{fmtPct(v)}</span>],
+      ['Likes moyens', p.avg_likes, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Commentaires moyens', p.avg_comments, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+      ['Vues moyennes', p.avg_views, v => <span className="tabular-nums">{fmtInt(v)}</span>],
+    ]],
+    ['Profil', [
+      ['Bio', p.bio, v => <span className="whitespace-pre-wrap">{v}</span>],
+      ['Catégorie', p.categorie],
+      ['Compte pro', yesNo(p.est_business)],
+      ['Compte vérifié', yesNo(p.est_verifie)],
+      ['Partenariats', p.partenariats_count ?? 0, n => (
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="tabular-nums">{n > 0 ? `${fmtInt(n)} repéré${n > 1 ? 's' : ''}` : 'Aucun repéré'}</span>
+          {(p.marques_partenaires || []).map(m => (
+            <a key={m} href={instaUrl(m)} target="_blank" rel="noopener noreferrer" className="chip hover:text-white hover:border-white/30">@{String(m).replace(/^@/, '')}</a>
+          ))}
+        </span>
+      )],
+    ]],
+    ['Suivi', [
+      ['Hashtag d’origine', p.source_tag],
+      ['Ajouté le', p.created_at, v => fmtDate(v)],
+      ['Dernière mise à jour', p.last_scraped_at, v => fmtDate(v)],
+    ]],
+  ]
+}
+
+export function Infos({ kind, p, onEdit }) {
+  const groups = kind === 'brand' ? brandGroups(p) : creatorGroups(p)
+  const missing = groups.flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note').map(([label]) => label))
+  return (
+    <Section title="Coordonnées et infos" right={
+      <button className="btn-ghost btn-sm" onClick={onEdit}><Icon name="pencil" size={13} />Modifier</button>
+    }>
+      <div className="space-y-4">
+        {groups.map(([title, rows]) => {
+          const filled = rows.filter(([, v]) => has(v))
+          if (!filled.length) return null
+          return (
+            <div key={title}>
+              <h3 className="text-[13px] font-bold text-tx2 mb-1">{title}</h3>
+              <dl className={title === 'Audience' ? 'grid grid-cols-2 gap-x-4 sm:block' : ''}>
+                {filled.map(([label, value, render]) => (
+                  <div key={label} className="py-2 border-b border-white/5 last:border-0 sm:grid sm:grid-cols-[168px_minmax(0,1fr)] sm:gap-3">
+                    <dt className="label !text-[11px] sm:pt-[3px]">{label}</dt>
+                    <dd className="text-sm text-tx min-w-0 break-words flex items-center gap-1">{render ? render(value) : value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )
+        })}
+        {missing.length > 0 && (
+          <p className="text-xs text-tx3 leading-relaxed">
+            <span className="font-bold text-tx2">Infos manquantes : </span>{missing.join(' · ')}.
+          </p>
+        )}
+      </div>
+    </Section>
+  )
+}
+
+/* ───────── Modification ───────── */
+const FIELDS = {
+  brand: [
+    { key: 'nom', label: 'Nom de la marque' },
+    { key: 'secteur', label: 'Domaine', type: 'domain' },
+    { key: 'domaine', label: 'Site web', placeholder: 'marque.fr', mode: 'url' },
+    { key: 'instagram_handle', label: 'Instagram', placeholder: '@marque' },
+    { key: 'email_contact', label: 'Email de contact', type: 'email' },
+    { key: 'telephone', label: 'Téléphone', type: 'tel' },
+    { key: 'prenom_decideur', label: 'Prénom du décideur' },
+    { key: 'nom_decideur', label: 'Nom du décideur' },
+    { key: 'email_decideur', label: 'Email du décideur', type: 'email' },
+    { key: 'linkedin_url', label: 'LinkedIn', placeholder: 'linkedin.com/in/…', mode: 'url' },
+    { key: 'ville', label: 'Ville' },
+    { key: 'categorie', label: 'Catégorie' },
+    { key: 'adresse', label: 'Adresse', wide: true },
+  ],
+  creator: [
+    { key: 'nom', label: 'Nom' },
+    { key: 'niche', label: 'Domaine', type: 'domain' },
+    { key: 'email', label: 'Email', type: 'email' },
+    { key: 'telephone', label: 'Téléphone', type: 'tel' },
+    { key: 'website', label: 'Site ou lien', placeholder: 'linktr.ee/…', mode: 'url' },
+    { key: 'ville', label: 'Ville' },
+    { key: 'followers', label: 'Abonnés', type: 'number' },
+  ],
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// « https://instagram.com/marque/ » ou « @Marque » → « marque »
+const cleanHandle = (v) => v.trim().replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/^@/, '').split(/[/?]/)[0].toLowerCase()
+
+export function EditForm({ kind, p, onClose }) {
+  const fields = FIELDS[kind]
+  const [form, setForm]   = useState(() => Object.fromEntries(fields.map(f => [f.key, p[f.key] ?? ''])))
+  const [note, setNote]   = useState('')
+  const [busy, setBusy]   = useState(false)
+  const [error, setError] = useState('')
+  const set = (key, value) => setForm(f => ({ ...f, [key]: value }))
+
+  function changes() {
+    const out = {}
+    for (const f of fields) {
+      let v = String(form[f.key] ?? '').trim()
+      if (f.key === 'instagram_handle') v = cleanHandle(v)
+      if (f.type === 'email' && v && !EMAIL.test(v)) throw new Error(`${f.label} : l’adresse n’a pas l’air valide.`)
+      if (f.type === 'number') {
+        if (v && !/^\d+$/.test(v)) throw new Error(`${f.label} : écris un nombre entier, sans espace.`)
+        v = v ? Number(v) : null
+      }
+      const before = p[f.key] ?? (f.type === 'number' ? null : '')
+      if (v !== before) out[f.key] = v
+    }
+    if (kind === 'brand' && 'nom' in out && !out.nom) throw new Error('Le nom de la marque ne peut pas être vide.')
+    return out
+  }
+
+  async function submit(e) {
+    e.preventDefault()
+    setError('')
+    let data
+    try { data = changes() } catch (err) { return setError(err.message) }
+    setBusy(true)
+    try {
+      if (Object.keys(data).length) await api.updateProspect(kind, p.id, data)
+      if (note.trim()) await api.addNote(kind, p.id, note.trim())
+      if (Object.keys(data).length || note.trim()) notifyChanged()
+      onClose()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Un domaine hors liste (ancienne fiche) reste sélectionnable
+  const current = p[kind === 'brand' ? 'secteur' : 'niche']
+  const domains = !current || DOMAINS.some(d => d.slug === current) ? DOMAINS : [...DOMAINS, { slug: current, label: domainLabel(current) }]
+
+  return (
+    <Section title="Modifier la fiche">
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {fields.map(f => (
+            <Field key={f.key} label={f.label} className={f.wide ? 'sm:col-span-2' : ''}>
+              {f.type === 'domain' ? (
+                <select className="select" value={form[f.key]} onChange={e => set(f.key, e.target.value)}>
+                  <option value="">Non renseigné</option>
+                  {domains.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                </select>
+              ) : (
+                <input
+                  className="input" value={form[f.key]} onChange={e => set(f.key, e.target.value)} placeholder={f.placeholder}
+                  type={f.type === 'email' ? 'email' : f.type === 'tel' ? 'tel' : 'text'}
+                  inputMode={f.type === 'number' ? 'numeric' : f.mode}
+                  autoCapitalize={f.type === 'email' || f.mode === 'url' || f.key === 'instagram_handle' ? 'none' : undefined}
+                />
+              )}
+            </Field>
+          ))}
+          <Field label="Ajouter une note" hint="Facultatif. Elle s’ajoute à l’historique de la fiche." className="sm:col-span-2">
+            <textarea className="input h-20 resize-y" maxLength={4000} value={note} onChange={e => setNote(e.target.value)} placeholder="Ex. : rencontrée au salon, rappeler en janvier…" />
+          </Field>
+        </div>
+        {kind === 'creator' && (
+          <p className="text-xs text-tx3">Le compte Instagram et les autres chiffres (engagement, vues…) viennent d’Instagram : ils ne se modifient pas ici.</p>
+        )}
+        {error && <Alert tone="error">{error}</Alert>}
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>Annuler</button>
+          <button type="submit" className="btn-blue" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer'}</button>
+        </div>
+      </form>
+    </Section>
+  )
+}

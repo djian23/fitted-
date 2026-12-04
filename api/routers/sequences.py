@@ -56,6 +56,7 @@ def list_sequences():
                COALESCE(ps.completed, 0) AS completed_count,
                COALESCE(ps.failed, 0)    AS failed_count,
                COALESCE(m.sent, 0)       AS sent_count,
+               COALESCE(m.contacted, 0)  AS contacted_count,
                COALESCE(m.replied, 0)    AS replied_count,
                COALESCE(m.positive, 0)   AS positive_count,
                COALESCE(m.negative, 0)   AS negative_count
@@ -67,6 +68,8 @@ def list_sequences():
                    FROM prospect_sequences GROUP BY 1) ps ON ps.sequence_id = s.id
         LEFT JOIN (SELECT sequence_id,
                           COUNT(*) FILTER (WHERE direction = 'outbound' AND status IN ('sent', 'bounced')) AS sent,
+                          COUNT(DISTINCT COALESCE(brand_id, creator_id)) FILTER (
+                              WHERE direction = 'outbound' AND status IN ('sent', 'bounced')) AS contacted,
                           COUNT(DISTINCT COALESCE(brand_id, creator_id)) FILTER (
                               WHERE direction = 'inbound' AND sentiment IN ('positive', 'negative', 'neutral')) AS replied,
                           COUNT(DISTINCT COALESCE(brand_id, creator_id)) FILTER (

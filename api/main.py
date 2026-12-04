@@ -1,9 +1,11 @@
 import hmac
 import os
+import time
+from collections import defaultdict
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
@@ -29,12 +31,32 @@ def apply_schema():
         cur.execute(sql)
 
 
-def require_admin(x_api_key: str = Header(default="")):
+# Essais ratés par adresse : la clé d'accès peut être un simple mot de passe,
+# on bloque donc une adresse après trop d'erreurs.
+MAX_FAILURES, WINDOW = 10, 15 * 60
+_failures: dict[str, list[float]] = defaultdict(list)
+
+
+def _client(request: Request) -> str:
+    # Derrière Railway : X-Real-IP, sinon la dernière adresse ajoutée par le proxy (la première est falsifiable).
+    real = request.headers.get("x-real-ip", "").strip()
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    return real or forwarded or (request.client.host if request.client else "?")
+
+
+def require_admin(request: Request, x_api_key: str = Header(default="")):
     expected = os.environ.get("API_SECRET_KEY", "")
     if not expected:
         raise HTTPException(503, "API_SECRET_KEY non configurée")
+    ip, now = _client(request), time.time()
+    recent = [t for t in _failures[ip] if now - t < WINDOW]
+    if len(recent) >= MAX_FAILURES:
+        _failures[ip] = recent
+        raise HTTPException(429, "Trop d'essais ratés. Réessaie dans 15 minutes.")
     if not hmac.compare_digest(x_api_key.encode(), expected.encode()):
+        _failures[ip] = recent + [now]
         raise HTTPException(401, "Clé admin invalide")
+    _failures.pop(ip, None)
 
 
 admin = [Depends(require_admin)]

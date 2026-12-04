@@ -1,132 +1,549 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Page, PageHeader, Notice } from '../components/ui'
 import { api } from '../api'
-import StatCard from '../components/StatCard'
 import FunnelChart from '../components/FunnelChart'
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+import ActivityChart from '../components/charts/ActivityChart'
+import SourcesChart from '../components/charts/SourcesChart'
+import { C, TOOL_ORDER, toolColor } from '../components/charts/ChartKit'
+import { Alert, Kpi, Page, PageHeader, Section, Seg, fmtInt, fmtPct, timeAgo, useOnChanged } from '../components/ui'
+import { SOURCES, domainLabel } from '../lib/domains'
 
-function ActivityChart({ data = [] }) {
-  if (!data.length) return null
+const PERIODS = [[7, '7 jours'], [30, '30 jours'], [90, '90 jours']]
+const ACTIVITY_DAYS = 14 // l'API renvoie toujours les 14 derniers jours d'activité
+
+const pct = (n, base) => (base ? Math.round((n / base) * 1000) / 10 : 0)
+const plural = (n, one, many) => `${fmtInt(n)} ${n > 1 ? many : one}`
+
+/* ───────── Chargement d'un bloc ───────── */
+
+// Le navigateur ne donne qu'un message en anglais quand le serveur ne répond pas.
+const readable = (e) => (!e?.message || e instanceof TypeError ? 'le serveur ne répond pas. Vérifie ta connexion.' : e.message)
+
+// Garde l'affichage précédent pendant qu'une nouvelle période se charge (pas de saut d'écran).
+function useLoad(fn, deps) {
+  const [state, setState] = useState({ data: null, loading: true, error: '' })
+  const last = useRef(0)
+  const load = useCallback(() => {
+    const n = ++last.current
+    setState(s => ({ ...s, loading: true, error: '' }))
+    fn()
+      .then(data => n === last.current && setState({ data, loading: false, error: '' }))
+      .catch(e => n === last.current && setState(s => ({ ...s, loading: false, error: readable(e) })))
+  }, deps) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load() }, [load])
+  return { ...state, reload: load }
+}
+
+function Skeleton({ className = 'h-40' }) {
   return (
-    <ResponsiveContainer width="100%" height={140}>
-      <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
-        <defs>
-          <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor="#2E44FF" stopOpacity={0.3}/>
-            <stop offset="95%" stopColor="#2E44FF" stopOpacity={0}/>
-          </linearGradient>
-        </defs>
-        <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#8A8FA1' }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-        <YAxis hide />
-        <Tooltip
-          contentStyle={{ background: '#16161C', border: '1px solid rgba(255,255,255,.08)', borderRadius: 10, fontSize: 12 }}
-          labelStyle={{ color: '#A3A7B4' }}
-          itemStyle={{ color: '#fff' }}
-        />
-        <Area type="monotone" dataKey="sent" stroke="#2E44FF" strokeWidth={2} fill="url(#g1)" dot={false} />
-      </AreaChart>
-    </ResponsiveContainer>
+    <div className={`rounded-[14px] bg-white/[0.04] animate-pulse ${className}`} role="status" aria-label="Chargement…">
+      <span className="sr-only">Chargement…</span>
+    </div>
   )
 }
 
-export default function Dashboard() {
-  const [stats,  setStats]  = useState(null)
-  const [bp,     setBp]     = useState([])
-  const [cp,     setCp]     = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error,  setError]  = useState('')
-
-  useEffect(() => {
-    Promise.all([api.stats(), api.pipelineBrands(), api.pipelineCreators()])
-      .then(([s, b, c]) => { setStats(s); setBp(b); setCp(c) })
-      .catch(e => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [])
-
-  const repliedTotal = (stats?.brands?.replied || 0) + (stats?.creators?.replied || 0)
-
-  return (
-    <Page width="max-w-6xl">
-      <PageHeader eyebrow="Tableau de bord" title="Vue d'ensemble" />
-
-      {error ? (
-        <Notice tone="error">{error}</Notice>
-      ) : loading ? (
-        <Skeleton />
-      ) : (
-        <>
-          {/* KPIs */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <StatCard
-              label="Marques découvertes"
-              value={stats?.brands?.total?.toLocaleString('fr')}
-              sub={`${stats?.brands?.contacted || 0} contactées`}
-            />
-            <StatCard
-              label="Créateurs découverts"
-              value={stats?.creators?.total?.toLocaleString('fr')}
-              sub={`${stats?.creators?.contacted || 0} contactés`}
-            />
-            <StatCard
-              label="Envois aujourd'hui"
-              value={stats?.sent_today}
-              accent
-            />
-            <StatCard
-              label="Taux de réponse"
-              value={`${stats?.reply_rate ?? 0}%`}
-              sub={`${repliedTotal} réponse${repliedTotal > 1 ? 's' : ''}`}
-              accent
-            />
-          </div>
-
-          {/* Funnels */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4">
-            <FunnelChart data={bp} title="Funnel Marques" />
-            <FunnelChart data={cp} title="Funnel Créateurs" />
-          </div>
-
-          {/* Activité */}
-          <div className="card p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-4 sm:mb-5">
-              <h3 className="text-sm font-bold text-white">Activité — 7 derniers jours</h3>
-              <span className="label text-[10px] sm:text-xs">emails + DMs envoyés</span>
-            </div>
-            <ActivityChart data={stats?.activity || []} />
-          </div>
-
-          {/* Quick links */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-            {[
-              { title: 'Marques qualifiées', value: stats?.brands?.qualified, link: '/brands?status=qualified', color: 'text-blue-l' },
-              { title: 'Créateurs qualifiés', value: stats?.creators?.qualified, link: '/creators?status=qualified', color: 'text-blue-l' },
-              { title: 'En attente de réponse', value: stats?.brands?.contacted, link: '/inbox', color: 'text-amber' },
-            ].map(item => (
-              <Link key={item.title} to={item.link} className="card p-4 sm:p-5 hover:bg-s2 transition-colors group flex sm:block items-center justify-between gap-3">
-                <div>
-                  <p className="label mb-1 sm:mb-2">{item.title}</p>
-                  <p className={`text-2xl font-extrabold tabular-nums ${item.color}`}>{item.value ?? '—'}</p>
-                </div>
-                <p className="text-xs text-tx3 sm:mt-2 group-hover:text-tx2 transition-colors">Voir →</p>
-              </Link>
-            ))}
-          </div>
-        </>
-      )}
-    </Page>
-  )
-}
-
-function Skeleton() {
-  return (
-    <div className="space-y-4 animate-pulse">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {[0,1,2,3].map(i => <div key={i} className="h-28 bg-s1 rounded-r"/>)}
+/** Contenu d'un bloc : erreur lisible avec « Réessayer », squelette au premier chargement, sinon le contenu. */
+function Block({ source, what, skeleton = 'h-40', children }) {
+  if (source.error) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex-1 min-w-[220px]"><Alert tone="error">Impossible de charger {what} : {source.error}</Alert></div>
+        <button className="btn-ghost btn-sm min-h-[40px]" onClick={source.reload}>Réessayer</button>
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4">
-        {[0,1].map(i => <div key={i} className="h-52 bg-s1 rounded-r"/>)}
+    )
+  }
+  if (!source.data) return <Skeleton className={skeleton} />
+  return <div className={`transition-opacity ${source.loading ? 'opacity-50' : ''}`} aria-busy={source.loading}>{children(source.data)}</div>
+}
+
+function Empty({ children }) {
+  return <div className="rounded-[14px] border border-dashed border-white/10 px-4 py-8 text-center text-sm text-tx2">{children}</div>
+}
+
+const PeriodChip = ({ children }) => <span className="chip font-mono">{children}</span>
+
+const Arrow = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+)
+
+/* ───────── Aujourd'hui ───────── */
+
+function Tile({ to, label, value, sub, tone, children }) {
+  const color = { green: 'text-green', amber: 'text-amber' }[tone] || 'text-white'
+  const body = (
+    <>
+      <span className="flex items-start justify-between gap-2">{label}{to && <span className="text-tx3 group-hover:text-white mt-0.5"><Arrow /></span>}</span>
+      <b className={color}>{value}</b>
+      {children}
+      {sub && <span className="!text-xs !text-tx3">{sub}</span>}
+    </>
+  )
+  return to
+    ? <Link to={to} className="kpi group transition-colors hover:border-white/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue">{body}</Link>
+    : <div className="kpi">{body}</div>
+}
+
+function Today({ stats, limit }) {
+  const sent = stats.sent_today
+  const full = limit != null && sent >= limit
+  return (
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <Tile to="/tasks" label="Relances à faire" value={fmtInt(stats.tasks_due)} tone={stats.tasks_due ? 'amber' : undefined}
+            sub={stats.tasks_due ? 'Pour aujourd’hui ou en retard' : 'Rien en attente'} />
+      <Tile to="/inbox" label="Réponses positives à traiter" value={fmtInt(stats.unread_positive)} tone={stats.unread_positive ? 'green' : undefined}
+            sub="Reçues ces 7 derniers jours" />
+      <Tile label="Emails envoyés aujourd’hui" tone={full ? 'amber' : undefined}
+            value={<>{fmtInt(sent)}{limit != null && <span className="text-base font-bold text-tx3"> / {fmtInt(limit)}</span>}</>}
+            sub={limit == null ? null : full ? 'Limite du jour atteinte' : `Limite : ${fmtInt(limit)} par jour`}>
+        {limit != null && (
+          <span className="block h-1.5 rounded-full bg-blue/20 my-1 overflow-hidden" role="img" aria-label={`${sent} emails envoyés sur ${limit} autorisés aujourd’hui`}>
+            <span className={`block h-full rounded-full ${full ? 'bg-amber' : 'bg-blue'}`} style={{ width: `${Math.min(100, pct(sent, limit))}%` }} />
+          </span>
+        )}
+      </Tile>
+      <Tile to="/matching" label="Matchs en cours" value={fmtInt(stats.matches)} sub="Marque ↔ créateur" />
+    </div>
+  )
+}
+
+/* ───────── Mise en route ───────── */
+
+function setupItems(s) {
+  const items = []
+  if (!s.mail?.connected) {
+    items.push({ key: 'mail', title: 'Connecte ta boîte mail', text: 'Sans elle, aucun email ne part et les réponses n’arrivent pas ici.' })
+  }
+  const missing = SOURCES.filter(src => src.key && !s.integrations?.[src.key]).map(src => src.label)
+  if (missing.length) {
+    items.push({ key: 'tools', title: 'Ajoute les clés des outils de recherche', text: `Il manque : ${missing.join(', ')}. Sans clé, l’outil ne trouve aucun prospect.` })
+  }
+  if (!s.worker?.online) {
+    items.push({
+      key: 'worker', title: 'Le robot est hors ligne',
+      text: `C’est lui qui lance les recherches et envoie les emails. ${s.worker?.seen_at ? `Vu pour la dernière fois ${timeAgo(s.worker.seen_at)}.` : 'Il ne s’est encore jamais connecté.'}`,
+    })
+  }
+  return items
+}
+
+function Setup({ settings }) {
+  const items = setupItems(settings)
+  if (!items.length) return null
+  return (
+    <Section title="Mise en route" right={<span className="chip font-mono !border-amber/30 !text-amber">{plural(items.length, 'point à régler', 'points à régler')}</span>}>
+      <ul className="divide-y divide-white/8 -my-3">
+        {items.map(i => (
+          <li key={i.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+            <span className="w-2 h-2 rounded-full bg-amber shrink-0" aria-hidden="true" />
+            <div className="flex-1 min-w-[200px]">
+              <p className="text-sm font-bold text-white">{i.title}</p>
+              <p className="text-[13px] text-tx2 leading-snug">{i.text}</p>
+            </div>
+            <Link to="/settings" className="btn-ghost btn-sm min-h-[40px] ml-6 sm:ml-0">Ouvrir les réglages</Link>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
+/* ───────── Retours sur les emails ───────── */
+
+function ReplyBar({ email }) {
+  const { contacted, positive, neutral, negative, replied } = email
+  const parts = [
+    { key: 'positive', label: 'Positives',    n: positive, color: C.green },
+    { key: 'neutral',  label: 'Neutres',      n: neutral,  color: C.gray },
+    { key: 'negative', label: 'Négatives',    n: negative, color: C.red },
+    { key: 'none',     label: 'Sans réponse', n: Math.max(0, contacted - replied), color: 'rgba(255,255,255,0.10)' },
+  ]
+  // La barre représente tous les prospects contactés (les réponses peuvent, rarement, dépasser ce total).
+  const whole = Math.max(contacted, replied, 1)
+  const summary = parts.map(p => `${p.label} : ${p.n} (${fmtPct(pct(p.n, contacted))})`).join(', ')
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-2.5">
+        <h3 className="text-[13px] font-bold text-white">Ce qu’ont répondu les prospects contactés</h3>
+        <span className="text-xs text-tx3">Chaque prospect compte une fois, avec sa dernière réponse</span>
+      </div>
+      <div className="flex gap-[2px] h-3.5" role="img" aria-label={`Sur ${contacted} prospects contactés. ${summary}`}>
+        {parts.filter(p => p.n > 0).map(p => (
+          <span key={p.key} className="h-full rounded-[4px] min-w-[4px]" title={`${p.label} : ${p.n}`}
+                style={{ width: `${(p.n / whole) * 100}%`, background: p.color }} />
+        ))}
+      </div>
+      <ul className="grid grid-cols-2 lg:grid-cols-4 gap-x-4 gap-y-3 mt-3.5">
+        {parts.map(p => (
+          <li key={p.key} className="min-w-0">
+            <p className="flex items-center gap-2 text-[13px] text-tx2">
+              <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ background: p.color }} />{p.label}
+            </p>
+            <b className="block mt-0.5 font-mono text-xl font-bold text-white tabular-nums leading-tight">{fmtInt(p.n)}</b>
+            <p className="text-xs text-tx3 leading-snug">
+              <span className="font-mono text-tx2 tabular-nums">{fmtPct(pct(p.n, contacted))}</span> des contactés
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function Emails({ stats, days, mailConnected }) {
+  const e = stats.email
+  // L'activité couvre toujours 14 jours : sur « 7 jours » on garde les 7 derniers.
+  const activity = stats.activity.slice(-Math.min(days, ACTIVITY_DAYS))
+  const hasActivity = activity.some(d => d.sent || d.replies)
+
+  if (!e.sent && !e.replied) {
+    return (
+      <Empty>
+        {mailConnected === false
+          ? <>Aucun email envoyé. <Link to="/settings" className="link">Connecte ta boîte mail</Link>, puis inscris des prospects à une séquence.</>
+          : <>Aucun email envoyé sur ces {days} jours. <Link to="/sequences" className="link">Lance une séquence</Link> pour contacter tes prospects.</>}
+      </Empty>
+    )
+  }
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi label="Emails envoyés" value={fmtInt(e.sent)} sub="Relances comprises" />
+        <Kpi label="Prospects contactés" value={fmtInt(e.contacted)} sub="Ont reçu au moins un email" />
+        <Kpi label="Taux de réponse" value={fmtPct(e.reply_rate)} tone="blue"
+             sub={`${plural(e.replied, 'a répondu', 'ont répondu')} sur ${plural(e.contacted, 'contacté', 'contactés')}`} />
+        <Kpi label="Rejets" value={fmtInt(e.bounced)} tone={e.bounced ? 'amber' : undefined}
+             sub={`${fmtPct(e.bounce_rate)} des emails envoyés · adresse invalide`} />
+      </div>
+
+      <ReplyBar email={e} />
+
+      <div>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
+          <h3 className="text-[13px] font-bold text-white">Envoyés et réponses par jour</h3>
+          <span className="text-xs text-tx3">{activity.length} derniers jours</span>
+        </div>
+        {hasActivity
+          ? <ActivityChart data={activity} />
+          : <Empty>Aucun envoi ni réponse ces {activity.length} derniers jours.</Empty>}
       </div>
     </div>
+  )
+}
+
+/* ───────── Entonnoirs ───────── */
+
+function Funnels({ stats, pipeline }) {
+  // « qualified » de l'API = seulement ceux qui sont encore à cette étape : on y ajoute ceux qui l'ont dépassée.
+  const steps = (f, won, e = '', meeting) => [
+    { key: 'total',     label: `Découvert${e}s`, count: f.total },
+    { key: 'qualified', label: `Qualifié${e}s`,  count: f.qualified + f.contacted },
+    { key: 'contacted', label: `Contacté${e}s`,  count: f.contacted },
+    { key: 'replied',   label: 'Ont répondu',    count: f.replied },
+    ...(meeting == null ? [] : [{ key: 'meeting', label: 'RDV', count: meeting }]),
+    { key: 'won', label: won, count: f.won },
+  ]
+  const stage = (s) => pipeline?.find(p => p.stage === s)?.count
+  const meeting = pipeline ? (stage('meeting') || 0) + (stage('signed') || 0) : null
+  const blocks = [
+    { kind: 'brand', title: 'Marques', f: stats.brands, steps: steps(stats.brands, 'Signées', 'e', meeting),
+      empty: 'Aucune marque pour l’instant.', wonLabel: 'signée', wonLabels: 'signées',
+      contacted: ['contactée', 'contactées'], lost: ['perdue', 'perdues'] },
+    { kind: 'creator', title: 'Créateurs', f: stats.creators, steps: steps(stats.creators, 'Inscrits'),
+      empty: 'Aucun créateur pour l’instant.', wonLabel: 'inscrit', wonLabels: 'inscrits',
+      contacted: ['contacté', 'contactés'], lost: ['perdu', 'perdus'] },
+  ]
+  return (
+    <div className="grid lg:grid-cols-2 gap-5 sm:gap-6">
+      {blocks.map(b => (
+        <Section key={b.kind} title={`Entonnoir ${b.title.toLowerCase()}`}
+                 right={<Link to={`/prospects?type=${b.kind}`} className="link text-xs inline-flex items-center min-h-[40px] -my-2.5">Voir la liste</Link>}>
+          {b.f.total ? (
+            <>
+              <FunnelChart steps={b.steps} />
+              <p className="text-xs text-tx2 mt-2">
+                {plural(b.f.won, b.wonLabel, b.wonLabels)} sur {plural(b.f.contacted, ...b.contacted)}, soit {fmtPct(pct(b.f.won, b.f.contacted))}
+                {b.f.lost > 0 && <> · {plural(b.f.lost, ...b.lost)}</>}
+              </p>
+            </>
+          ) : (
+            <Empty>{b.empty} <Link to="/search" className="link">Lance une recherche</Link> pour remplir l’entonnoir.</Empty>
+          )}
+        </Section>
+      ))}
+    </div>
+  )
+}
+
+/* ───────── Recherche de prospects ───────── */
+
+// Regroupe les jours par paquets de 7 en partant d'aujourd'hui (lisible sur 90 jours).
+function byWeek(daily) {
+  const weeks = []
+  for (let end = daily.length; end > 0; end -= 7) {
+    const chunk = daily.slice(Math.max(0, end - 7), end)
+    const week = { date: chunk[0].date, span: `Du ${chunk[0].date} au ${chunk[chunk.length - 1].date}` }
+    chunk.forEach(d => Object.entries(d).forEach(([k, v]) => { if (k !== 'date') week[k] = (week[k] || 0) + v }))
+    weeks.unshift(week)
+  }
+  return weeks
+}
+
+// Les outils inconnus de la palette sont regroupés dans « Autres ».
+function chartData(src) {
+  const known = (k) => TOOL_ORDER.includes(k)
+  const rows = src.daily.map(d => {
+    const row = { date: d.date, total: d.total }
+    Object.entries(d).forEach(([k, v]) => {
+      if (k === 'date' || k === 'total') return
+      const key = known(k) ? k : 'autres'
+      row[key] = (row[key] || 0) + v
+    })
+    return row
+  })
+  const used = (k) => rows.some(r => r[k])
+  const tools = TOOL_ORDER.filter(used).map(k => ({ key: k, label: src.labels?.[k] || k, color: toolColor(k) }))
+  if (used('autres')) tools.push({ key: 'autres', label: 'Autres', color: C.other })
+  return { rows, tools }
+}
+
+const TOOL_COLS = [
+  ['today', 'Aujourd’hui', 'Auj.'], ['week', '7 jours', '7 j'], ['month', '30 jours', '30 j'], ['total', 'Total', 'Total'],
+  ['qualified', 'Qualifiés', 'Qualifiés'], ['with_email', 'Avec email', 'Avec email'],
+  ['contacted', 'Contactés', 'Contactés'], ['replied', 'Ont répondu', 'Réponses'],
+]
+const SHARE_COLS = ['qualified', 'with_email', 'contacted', 'replied'] // affichés avec leur part du total
+
+function ToolName({ tool, label }) {
+  return (
+    <span className="inline-flex items-center gap-2 min-w-0">
+      <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ background: tool ? toolColor(tool) : 'transparent', boxShadow: tool ? 'none' : 'inset 0 0 0 1.5px #A3A7B4' }} />
+      <span className="truncate">{label}</span>
+    </span>
+  )
+}
+
+function ToolsTable({ src }) {
+  const rows = [...src.tools, { ...src.global, tool: '', label: 'Tous les outils', isGlobal: true }]
+  const share = (r, k) => (SHARE_COLS.includes(k) && r.total ? fmtPct(Math.round(pct(r[k], r.total))) : null)
+  return (
+    <>
+      {/* Grand écran : tableau */}
+      <div className="hidden xl:block">
+        <table className="w-full">
+          <thead>
+            <tr>
+              <th className="table-th !px-3">Outil</th>
+              {TOOL_COLS.map(([k, l]) => <th key={k} className="table-th !px-3 !text-right">{l}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.tool || 'global'} className={r.isGlobal ? 'bg-white/[0.03]' : ''}>
+                <td className={`table-td !px-3 ${r.isGlobal ? 'font-bold text-white !border-b-0 rounded-l-xl' : 'text-tx'}`}><ToolName tool={r.tool} label={r.label} /></td>
+                {TOOL_COLS.map(([k], i) => (
+                  <td key={k} className={`table-td !px-3 text-right font-mono tabular-nums whitespace-nowrap ${r.isGlobal ? 'font-bold !border-b-0' : ''} ${r.isGlobal && i === TOOL_COLS.length - 1 ? 'rounded-r-xl' : ''}`}>
+                    <span className={r[k] ? 'text-white' : 'text-tx3'}>{fmtInt(r[k])}</span>
+                    {SHARE_COLS.includes(k) && <span className="inline-block w-12 text-xs font-normal text-tx3">{share(r, k) || ''}</span>}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile et tablette : une carte par outil */}
+      <ul className="grid sm:grid-cols-2 gap-3 xl:hidden">
+        {[...rows].sort((a, b) => Boolean(b.isGlobal) - Boolean(a.isGlobal)).map(r => (
+          <li key={r.tool || 'global'} className={`card2 p-3.5 ${r.isGlobal ? '!border-white/20' : ''}`}>
+            <p className="text-sm font-bold text-white mb-2.5"><ToolName tool={r.tool} label={r.label} /></p>
+            <dl className="grid grid-cols-4 gap-x-2 gap-y-2.5">
+              {TOOL_COLS.map(([k, , short]) => (
+                <div key={k} className="min-w-0">
+                  <dt className="text-[11px] text-tx3 leading-tight truncate">{short}</dt>
+                  <dd className="font-mono text-sm tabular-nums leading-snug">
+                    <span className={r[k] ? 'text-white font-bold' : 'text-tx3'}>{fmtInt(r[k])}</span>
+                    {share(r, k) && <span className="block text-[11px] text-tx3">{share(r, k)}</span>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-tx3 mt-3">
+        Total : depuis le début. Qualifiés, avec email, contactés et ont répondu : nombre et part du total de l’outil.
+      </p>
+    </>
+  )
+}
+
+function Sources({ src, days }) {
+  const found = src.daily.reduce((n, d) => n + d.total, 0)
+  const { rows, tools } = chartData(src)
+  const weekly = days > 30
+  const g = src.global
+  if (!g.total) {
+    return <Empty>Aucun prospect trouvé pour l’instant. <Link to="/search" className="link">Lance une recherche</Link> pour voir ici ce que ramène chaque outil.</Empty>
+  }
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi label={`Trouvés sur ${days} jours`} value={fmtInt(found)} tone="blue"
+             sub={`${(found / days).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} par jour en moyenne`} />
+        <Kpi label="Aujourd’hui" value={fmtInt(g.today)} sub="Tous outils confondus" />
+        <Kpi label="7 derniers jours" value={fmtInt(g.week)} sub="Tous outils confondus" />
+        <Kpi label="30 derniers jours" value={fmtInt(g.month)} sub="Tous outils confondus" />
+      </div>
+
+      <div>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
+          <h3 className="text-[13px] font-bold text-white">Prospects trouvés par {weekly ? 'semaine' : 'jour'} et par outil</h3>
+          <span className="text-xs text-tx3">{days} derniers jours{weekly ? ' · regroupés par semaine' : ''}</span>
+        </div>
+        {found
+          ? <SourcesChart data={weekly ? byWeek(rows) : rows} tools={tools} unit={weekly ? 'semaine' : 'jour'} />
+          : <Empty>Aucun prospect trouvé sur ces {days} jours. <Link to="/search" className="link">Lance une recherche</Link>.</Empty>}
+      </div>
+
+      <div>
+        <h3 className="text-[13px] font-bold text-white mb-3">Ce que ramène chaque outil</h3>
+        <ToolsTable src={src} />
+      </div>
+    </div>
+  )
+}
+
+/* ───────── Par domaine, par séquence ───────── */
+
+const Num = ({ n, tone }) => {
+  const color = !n ? 'text-tx3' : { green: 'text-green', red: 'text-red' }[tone] || 'text-white'
+  return <span className={`font-mono text-sm tabular-nums text-right ${color}`}>{typeof n === 'number' ? fmtInt(n) : n}</span>
+}
+const Head = ({ children, left }) => <span className={`label !text-[10px] ${left ? '' : 'text-right'}`}>{children}</span>
+
+function Domains({ rows }) {
+  if (!rows.length) {
+    return <Empty>Aucun prospect classé par domaine. <Link to="/search" className="link">Lance une recherche</Link> par domaine pour comparer.</Empty>
+  }
+  const grid = 'grid grid-cols-[minmax(0,1fr)_62px_62px_52px] sm:grid-cols-[minmax(0,1fr)_84px_84px_84px] gap-x-2 items-center'
+  return (
+    <div>
+      <div className={`${grid} pb-2 border-b border-white/8`}>
+        <Head left>Domaine</Head><Head>Contactés</Head><Head>Réponses</Head><Head>Gagnés</Head>
+      </div>
+      <ul className="divide-y divide-white/5">
+        {rows.map(d => (
+          <li key={d.domaine} className={`${grid} py-2.5`}>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white leading-snug">{domainLabel(d.domaine)}</p>
+              <p className="text-xs text-tx3 leading-snug">{plural(d.brands, 'marque', 'marques')} · {plural(d.creators, 'créateur', 'créateurs')}</p>
+            </div>
+            <Num n={d.contacted} /><Num n={d.replied} /><Num n={d.won} tone="green" />
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-tx3 mt-3">Gagnés : marques signées et créateurs inscrits.</p>
+    </div>
+  )
+}
+
+function Sequences({ rows, days }) {
+  if (!rows.length) {
+    return <Empty>Aucune séquence n’a envoyé d’email sur ces {days} jours. <Link to="/sequences" className="link">Ouvre les séquences</Link> pour en lancer une.</Empty>
+  }
+  const cols = [['Envoyés', s => <Num n={s.sent} />], ['Réponse', s => <Num n={fmtPct(s.reply_rate)} />],
+                ['Positifs', s => <Num n={s.positive} tone="green" />], ['Négatifs', s => <Num n={s.negative} tone="red" />]]
+  const grid = 'sm:grid sm:grid-cols-[minmax(0,1fr)_60px_64px_60px_60px] sm:gap-x-2 sm:items-center'
+  return (
+    <div>
+      <div className={`hidden ${grid} pb-2 border-b border-white/8`}>
+        <Head left>Séquence</Head>{cols.map(([l]) => <Head key={l}>{l}</Head>)}
+      </div>
+      <ul className="divide-y divide-white/5 -mt-2.5 sm:mt-0">
+        {rows.map(s => (
+          <li key={s.id} className={`${grid} py-2.5`}>
+            <div className="min-w-0">
+              <Link to="/sequences" className="link text-sm font-semibold block leading-snug py-1 sm:py-0">{s.nom}</Link>
+              <p className="text-xs text-tx3">
+                {s.target_type === 'creator' ? 'Créateurs' : 'Marques'} · {plural(s.contacted, 'contacté', 'contactés')}{s.active ? '' : ' · en pause'}
+              </p>
+            </div>
+            {/* Mobile : les quatre chiffres sous le nom, chacun avec son libellé */}
+            <dl className="grid grid-cols-4 gap-2 mt-2 sm:contents">
+              {cols.map(([l, render]) => (
+                <div key={l} className="flex flex-col sm:contents">
+                  <dt className="text-[11px] text-tx3 sm:hidden">{l}</dt>
+                  <dd className="flex sm:justify-end">{render(s)}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-tx3 mt-3">Taux de réponse : prospects ayant répondu sur prospects contactés par la séquence.</p>
+    </div>
+  )
+}
+
+/* ───────── Page ───────── */
+
+export default function Dashboard() {
+  const [days, setDays] = useState(30)
+  const stats = useLoad(() => api.stats(days), [days])
+  const sources = useLoad(() => api.sourceStats(days), [days])
+  const settings = useLoad(() => api.settings(), [])
+  // Sert seulement à l'étape « RDV » de l'entonnoir marques : sans lui, l'étape n'est pas affichée.
+  const pipeline = useLoad(() => api.pipeline('brand').catch(() => null), [])
+
+  const reloadAll = useCallback(() => { stats.reload(); sources.reload(); pipeline.reload() }, [stats.reload, sources.reload, pipeline.reload])
+  useOnChanged(reloadAll)
+
+  const mail = settings.data?.mail
+  const period = `${days} derniers jours`
+
+  return (
+    <Page>
+      <PageHeader title="Vue d’ensemble"
+                  right={<Seg value={days} onChange={setDays} options={PERIODS} label="Période des statistiques" />}>
+        <p className="text-sm text-tx2 mt-1">Tes envois, tes retours et ce que ramène la recherche de prospects.</p>
+      </PageHeader>
+
+      <section aria-label="Aujourd’hui" className="space-y-3">
+        <h2 className="label">Aujourd’hui</h2>
+        <Block source={stats} what="les chiffres du jour" skeleton="h-[108px]">
+          {s => <Today stats={s} limit={mail?.daily_limit} />}
+        </Block>
+      </section>
+
+      {settings.error
+        ? <Block source={settings} what="l’état des réglages" />
+        : settings.data && <Setup settings={settings.data} />}
+
+      <Section title="Retours sur les emails" right={<PeriodChip>{period}</PeriodChip>}>
+        <Block source={stats} what="les retours sur les emails" skeleton="h-96">
+          {s => <Emails stats={s} days={days} mailConnected={mail?.connected} />}
+        </Block>
+      </Section>
+
+      {stats.data
+        ? <div className={`transition-opacity ${stats.loading ? 'opacity-50' : ''}`}><Funnels stats={stats.data} pipeline={pipeline.data} /></div>
+        : <Section title="Entonnoirs marques et créateurs"><Block source={stats} what="les entonnoirs" skeleton="h-56" /></Section>}
+
+      <Section title="Recherche de prospects" right={<PeriodChip>{period}</PeriodChip>}>
+        <Block source={sources} what="la recherche de prospects" skeleton="h-96">
+          {src => <Sources src={src} days={days} />}
+        </Block>
+      </Section>
+
+      <div className="grid xl:grid-cols-2 gap-5 sm:gap-6 items-start">
+        <Section title="Par domaine" right={<PeriodChip>Depuis le début</PeriodChip>}>
+          <Block source={stats} what="les domaines" skeleton="h-56">{s => <Domains rows={s.by_domain} />}</Block>
+        </Section>
+        <Section title="Par séquence" right={<PeriodChip>{period}</PeriodChip>}>
+          <Block source={stats} what="les séquences" skeleton="h-56">{s => <Sequences rows={s.by_sequence} days={days} />}</Block>
+        </Section>
+      </div>
+    </Page>
   )
 }
