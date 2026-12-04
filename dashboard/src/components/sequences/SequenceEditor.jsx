@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../api'
 import { DOMAINS, domainLabel } from '../../lib/domains'
+import DomainOptions from '../DomainOptions'
 import {
   DEFAULT_DELAY, MAX_STEPS, SAMPLE_PROFILES, countWords, dayLabel, render, sampleProspect, stepDays,
   variableIssues, variablesFor,
@@ -18,7 +19,7 @@ const fixDelays = (steps) => steps.map((s, i) => ({ ...s, delay_days: i === 0 ? 
 
 export function blankForm(target = 'brand') {
   return { nom: '', target_type: target, canal: 'email', active: true, steps: [withKey({ delay_days: 0 })],
-           auto_enroll: false, auto_domaine: '', auto_score_min: 3 }
+           auto_enroll: false, auto_domaine: '', auto_score_min: 50 }
 }
 export function formFromTemplate(t) {
   return { ...blankForm(t.cible), nom: t.nom, canal: t.canal, steps: fixDelays(t.steps.map(withKey)), auto_domaine: t.domaine || '' }
@@ -27,12 +28,12 @@ export function formFromSequence(s, copy = false) {
   return {
     nom: copy ? `${s.nom} (copie)`.slice(0, 120) : s.nom, target_type: s.target_type, canal: s.canal,
     active: copy ? true : Boolean(s.active), steps: fixDelays((s.steps || []).map(withKey)),
-    auto_enroll: copy ? false : Boolean(s.auto_enroll), auto_domaine: s.auto_domaine || '', auto_score_min: s.auto_score_min ?? 3,
+    auto_enroll: copy ? false : Boolean(s.auto_enroll), auto_domaine: s.auto_domaine || '', auto_score_min: s.auto_score_min ?? 50,
   }
 }
 const snapshot = (f) => JSON.stringify({ ...f, steps: f.steps.map(({ _k, ...s }) => s) })
 
-const SCORES = [[0, 'Tous'], [1, '1+'], [2, '2+'], [3, '3+'], [4, '4+'], [5, '5']]
+const SCORES = [[0, 'Tous'], [40, '40+'], [50, '50+'], [60, '60+'], [70, '70+'], [80, '80+']]
 
 /* ───────── Zone de texte qui grandit avec son contenu ───────── */
 function AutoTextarea({ innerRef, value, visible, ...props }) {
@@ -354,7 +355,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                 </Field>
                 <Field label="Domaine de l’exemple">
                   <select className="select" value={domain} onChange={e => setDomain(e.target.value)}>
-                    {DOMAINS.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                    <DomainOptions />
                   </select>
                 </Field>
               </div>
@@ -387,7 +388,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                 {form.auto_enroll
                   ? <>{isBrand ? 'Les nouvelles marques' : 'Les nouveaux créateurs'} au statut « Qualifié »{' '}
                       {form.auto_domaine ? <>du domaine <span className="text-tx">{domainLabel(form.auto_domaine)}</span></> : 'de tous les domaines'},{' '}
-                      {form.auto_score_min > 0 ? <>avec un score de <span className="text-tx">{form.auto_score_min}{form.auto_score_min < 5 ? ' ou plus' : ''}</span> et </> : 'avec '}
+                      {form.auto_score_min > 0 ? <>avec un score de <span className="text-tx">{form.auto_score_min}/100 ou plus</span> et </> : 'avec '}
                       {contact}, sont {isBrand ? 'ajoutées toutes seules' : 'ajoutés tout seuls'} à chaque créneau d’envoi, si {isBrand ? 'elles' : 'ils'} ne sont dans aucune séquence.</>
                   : <>Active-la pour que les nouveaux prospects qualifiés du domaine soient ajoutés tout seuls. Sinon, tu ajoutes les prospects à la main depuis la page <Link to={`/prospects?type=${form.target_type}`} className="link">Prospects</Link>.</>}
               </p>
@@ -396,7 +397,7 @@ export default function SequenceEditor({ mode, initial, sequence, origin, settin
                   <select className="select disabled:opacity-50 disabled:cursor-not-allowed" value={form.auto_domaine} disabled={!form.auto_enroll}
                     onChange={e => { set({ auto_domaine: e.target.value }); if (e.target.value) setDomain(e.target.value) }}>
                     <option value="">Tous les domaines</option>
-                    {DOMAINS.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                    <DomainOptions />
                   </select>
                 </Field>
                 <div className="flex flex-col gap-1.5 min-w-0">

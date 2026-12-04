@@ -68,7 +68,7 @@ def make_router(kind: str) -> APIRouter:
         return " AND ".join(cond), params
 
     filters = dict(
-        status=Query(None), domaine=Query(None), search=Query(None), score_min=Query(0, ge=0, le=5),
+        status=Query(None), domaine=Query(None), search=Query(None), score_min=Query(0, ge=0, le=100),
         search_id=Query(None), has_email=Query(False), ville=Query(None), source=Query(None),
         followers_min=Query(None, ge=0), followers_max=Query(None, ge=0),
     )

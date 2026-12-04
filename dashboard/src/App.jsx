@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { api, auth } from './api'
+import { api, auth, demo, notifyChanged } from './api'
 import Logo from './components/Logo'
 import Sidebar from './components/Sidebar'
 import { ProspectProvider } from './components/prospect-context'
@@ -29,8 +29,10 @@ export default function App() {
   return (
     <ProspectProvider>
       <div className="md:flex min-h-screen bg-bg">
-        <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-bg/85 backdrop-blur border-b border-white/8">
+        <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-4 h-14 bg-bg/85 backdrop-blur border-b border-white/8">
           <Logo size={24} />
+          <span className="flex-1" />
+          {!demo.on() && <DemoButton />}
           <button onClick={() => setMenuOpen(true)} className="p-2 -mr-2 text-tx2 hover:text-white" aria-label="Ouvrir le menu">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
@@ -38,6 +40,11 @@ export default function App() {
         {menuOpen && <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMenuOpen(false)} />}
         <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
         <main className="flex-1 min-w-0">
+          {demo.on() ? <DemoBanner /> : (
+            <div className="hidden md:flex justify-end px-6 lg:px-8 pt-4 -mb-2">
+              <DemoButton />
+            </div>
+          )}
           <Routes>
             <Route path="/"          element={<Dashboard />} />
             <Route path="/search"    element={<Search />} />
@@ -56,6 +63,44 @@ export default function App() {
         </main>
       </div>
     </ProspectProvider>
+  )
+}
+
+/** Ouvre le CRM en mode démo (données fictives) dans un nouvel onglet. */
+function DemoButton() {
+  return (
+    <button type="button" onClick={demo.open} className="btn-ghost btn-sm" title="Ouvre le CRM rempli de données fictives, dans un nouvel onglet">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 4l14 8-14 8z" /></svg>
+      Démo
+    </button>
+  )
+}
+
+/** Rappel permanent en mode démo, avec réinitialisation et sortie. */
+function DemoBanner() {
+  const [busy, setBusy] = useState(false)
+  async function reset() {
+    setBusy(true)
+    try { await api.resetDemo(); notifyChanged(); window.location.reload() } catch { setBusy(false) }
+  }
+  function leave() {
+    demo.leave()
+    window.close()                       // onglet ouvert par le bouton Démo
+    window.location.replace('/')         // sinon, retour aux vraies données
+  }
+  return (
+    <div className="sticky top-14 md:top-0 z-20 bg-amber/10 border-b border-amber/30 backdrop-blur">
+      <div className="px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <p className="text-sm text-tx flex-1 min-w-[220px]">
+          <span className="font-bold text-amber">Mode démo</span>
+          <span className="text-tx2"> · données fictives, rien n’est envoyé ni enregistré dans le vrai CRM.</span>
+        </p>
+        <div className="flex items-center gap-2">
+          <button type="button" className="btn-ghost btn-sm" onClick={reset} disabled={busy}>{busy ? 'Réinitialisation…' : 'Réinitialiser'}</button>
+          <button type="button" className="btn-white btn-sm" onClick={leave}>Quitter la démo</button>
+        </div>
+      </div>
+    </div>
   )
 }
 

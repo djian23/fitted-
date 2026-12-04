@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, notifyChanged } from '../api'
 import { Page, PageHeader, Seg, Field, Alert, Spinner, fmtInt, fmtNum, timeAgo } from '../components/ui'
-import { DOMAINS, domainLabel, CITIES, SOURCES, SIZES } from '../lib/domains'
+import { DOMAINS, DOMAIN_GROUPS, domainLabel, domainWarning, searchDomains, CITIES, SOURCES, SIZES } from '../lib/domains'
 
 const TARGETS = [['brand', 'Marques'], ['creator', 'Influenceurs']]
 const TARGET_LABEL = { brand: 'Marques', creator: 'Influenceurs' }
@@ -97,6 +97,118 @@ function Choice({ active, onClick, children, className = '' }) {
     >
       {children}
     </button>
+  )
+}
+
+/** Choix du domaine : filtre rapide, domaines rangés par groupe dans une zone qui défile, rappel du choix. */
+function DomainPicker({ value, onChange, invalid }) {
+  const [query, setQuery] = useState('')
+  const [more, setMore] = useState(false)       // il reste des domaines plus bas dans la zone
+  const zone = useRef(null)
+  const groups = searchDomains(query)
+  const count = groups.reduce((n, g) => n + g.domains.length, 0)
+  const filtering = count < DOMAINS.length
+  const chosen = DOMAINS.find(d => d.slug === value)
+
+  const measure = useCallback(() => {
+    const el = zone.current
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 12)
+  }, [])
+  // Nouveau filtre : la zone repart du haut
+  useEffect(() => { if (zone.current) zone.current.scrollTop = 0; measure() }, [query, measure])
+  useEffect(() => {
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [measure])
+
+  return (
+    <div className="flex flex-col gap-2 min-w-0">
+      <div className="relative">
+        <svg className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-tx3" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+        </svg>
+        <input
+          className="input !pl-10 !pr-11" type="text" inputMode="search" enterKeyHint="search" autoComplete="off" autoCorrect="off" spellCheck={false}
+          value={query} maxLength={40} onChange={e => setQuery(e.target.value)}
+          placeholder="Chercher un domaine…" aria-label="Chercher un domaine"
+        />
+        {query && (
+          <button
+            type="button" aria-label="Effacer la recherche" onClick={() => setQuery('')}
+            className="absolute right-1 top-1/2 -translate-y-1/2 grid place-items-center w-10 h-10 rounded-lg text-tx3 hover:text-white"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        )}
+      </div>
+
+      {/* Rappel du choix : toujours là, même quand le domaine choisi est masqué par le filtre ou sorti de la zone */}
+      <div
+        aria-live="polite"
+        className={`flex items-center gap-2.5 min-h-[48px] rounded-xl border pl-3.5 pr-1 py-1 transition-colors
+          ${chosen ? 'border-blue/50 bg-blue/10' : invalid ? 'border-dashed border-red/50' : 'border-dashed border-white/10'}`}
+      >
+        {chosen ? (
+          <>
+            <span className="min-w-0 flex-1 py-1 leading-tight">
+              <span className="label !text-blue-t block">Choisi</span>
+              <span className="block text-sm font-bold text-white break-words mt-0.5">{chosen.label}</span>
+            </span>
+            {chosen.warning && <span className="badge bg-amber/15 text-amber shrink-0">Encadré</span>}
+            <button
+              type="button" aria-label={`Retirer le domaine ${chosen.label}`} onClick={() => onChange('')}
+              className="grid place-items-center w-10 h-10 shrink-0 rounded-lg text-tx2 hover:text-white hover:bg-white/10"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </>
+        ) : (
+          <span className={`text-sm ${invalid ? 'text-red' : 'text-tx3'}`}>Aucun domaine choisi pour l’instant.</span>
+        )}
+      </div>
+
+      <div className={`relative rounded-xl border bg-bg overflow-hidden ${invalid ? 'border-red/40' : 'border-white/8'}`}>
+        <div
+          ref={zone} onScroll={measure} role="group" aria-label="Domaine"
+          className="max-h-[min(420px,52vh)] overflow-y-auto px-2.5 pb-3"
+        >
+          {groups.map(g => (
+            <section key={g.name} aria-label={g.name}>
+              <h3 className="sticky top-0 z-10 -mx-2.5 flex items-baseline justify-between gap-3 bg-bg px-3.5 pt-3 pb-2">
+                <span className="label !text-tx2">{g.name}</span>
+                <span className="font-mono text-[11px] text-tx3 tabular-nums">{g.domains.length}</span>
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {g.domains.map(d => (
+                  <Choice key={d.slug} active={value === d.slug} onClick={() => onChange(d.slug)} className="relative min-w-0 break-words">
+                    {d.label}
+                    {d.warning && <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber" title="Secteur encadré" />}
+                  </Choice>
+                ))}
+              </div>
+            </section>
+          ))}
+          {count === 0 && (
+            <div className="px-2 py-8 text-center space-y-2">
+              <p className="text-sm text-tx2">Aucun domaine ne correspond à « {query.trim()} ».</p>
+              <button type="button" className="btn-ghost btn-sm min-h-[40px]" onClick={() => setQuery('')}>Revoir toute la liste</button>
+            </div>
+          )}
+        </div>
+        {more && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-bg to-transparent" aria-hidden="true" />}
+      </div>
+
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-tx3">
+        <span className="tabular-nums">
+          {filtering
+            ? `${count} ${count > 1 ? 'domaines trouvés' : 'domaine trouvé'} sur ${DOMAINS.length}`
+            : `${DOMAINS.length} domaines dans ${DOMAIN_GROUPS.length} groupes${more ? ' · fais défiler pour tout voir' : ''}`}
+        </span>
+        {groups.some(g => g.domains.some(d => d.warning)) && (
+          <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-amber" aria-hidden="true" />Secteur encadré par la loi</span>
+        )}
+      </p>
+    </div>
   )
 }
 
@@ -226,11 +338,8 @@ function SearchForm({ settings, onCreated }) {
         label="Domaine"
         right={<span className={`text-xs ${tried && !domaine ? 'text-red' : 'text-tx3'}`}>{domaine ? '' : 'Obligatoire · un seul choix'}</span>}
       >
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="group" aria-label="Domaine">
-          {DOMAINS.map(d => (
-            <Choice key={d.slug} active={domaine === d.slug} onClick={() => edit(setDomaine)(d.slug)}>{d.label}</Choice>
-          ))}
-        </div>
+        <DomainPicker value={domaine} onChange={edit(setDomaine)} invalid={tried && !domaine} />
+        {domainWarning(domaine) && <Alert tone="warn">{domainWarning(domaine)}</Alert>}
       </Group>
 
       <Group

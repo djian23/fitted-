@@ -35,10 +35,14 @@ export function DomainChip({ slug }) {
   return slug ? <span className="chip">{domainLabel(slug)}</span> : null
 }
 
+/** Score sur 100 : barre + chiffre. Bleu à partir de 70, bleu clair à partir de 50. */
 export function ScoreDots({ score = 0 }) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(score) || 0)))
+  const tone = v >= 70 ? 'bg-blue' : v >= 50 ? 'bg-blue/55' : 'bg-white/25'
   return (
-    <span className="inline-flex gap-1" title={`Score ${score}/5`} aria-label={`Score ${score} sur 5`}>
-      {[1, 2, 3, 4, 5].map(i => <span key={i} className={`w-1.5 h-1.5 rounded-full ${i <= score ? 'bg-blue' : 'bg-white/10'}`} />)}
+    <span className="inline-flex items-center gap-1.5" title={`Score ${v}/100`} aria-label={`Score ${v} sur 100`}>
+      <span className="w-9 h-1.5 rounded-full bg-white/10 overflow-hidden"><span className={`block h-full rounded-full ${tone}`} style={{ width: `${v}%` }} /></span>
+      <span className={`font-mono text-[11px] tabular-nums w-6 ${v >= 70 ? 'text-blue-l' : 'text-tx2'}`}>{v}</span>
     </span>
   )
 }

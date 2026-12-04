@@ -10,7 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
 
-from db import cursor
+import demo
+from db import DEMO, cursor, is_demo
 from routers import jobs, matching, messages, pipeline, prospects, searches, sequences, settings, stats, tasks
 
 app = FastAPI(title="Fitted CRM API", version="2.0.0")
@@ -22,6 +23,26 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
 )
+
+
+class DemoSwitch:
+    """En-tête x-demo: 1 → la requête travaille sur le schéma « demo » (données fictives)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and (dict(scope.get("headers") or []).get(b"x-demo") == b"1"):
+            token = DEMO.set(True)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                DEMO.reset(token)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(DemoSwitch)
 
 
 @app.on_event("startup")
@@ -57,6 +78,11 @@ def require_admin(request: Request, x_api_key: str = Header(default="")):
         _failures[ip] = recent + [now]
         raise HTTPException(401, "Clé admin invalide")
     _failures.pop(ip, None)
+    if is_demo():
+        path = request.url.path
+        if (request.method != "GET" and path.startswith(("/api/settings", "/api/jobs"))) or path.startswith("/api/settings/google"):
+            raise HTTPException(403, "Indisponible en mode démo : rien n'est enregistré ni envoyé.")
+        demo.prepare()
 
 
 admin = [Depends(require_admin)]
@@ -65,6 +91,7 @@ for prefix, router in [
     ("brands", prospects.make_router("brand")), ("creators", prospects.make_router("creator")),
     ("searches", searches.router), ("sequences", sequences.router), ("messages", messages.router),
     ("tasks", tasks.router), ("matching", matching.router), ("settings", settings.router), ("jobs", jobs.router),
+    ("demo", demo.router),
 ]:
     app.include_router(router, prefix=f"/api/{prefix}", tags=[prefix], dependencies=admin)
 

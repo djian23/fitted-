@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { api, notifyChanged } from '../../api'
-import { DOMAINS, SOURCE_LABELS, domainLabel } from '../../lib/domains'
-import { Alert, Field, Kpi, Section, fmtDate, fmtInt, fmtNum, fmtPct, timeAgo } from '../ui'
+import { SOURCE_LABELS, domainLabel } from '../../lib/domains'
+import DomainOptions from '../DomainOptions'
+import { Alert, CopyButton, Field, Kpi, Section, fmtDate, fmtInt, fmtNum, fmtPct, timeAgo } from '../ui'
 import { CopyIcon, ExtLink, Icon, dayShort, instaUrl, telUrl, webLabel, webUrl } from './outils'
 
 const has = (v) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
@@ -28,9 +29,12 @@ export function KeyFigures({ kind, p, timeline }) {
         has(p.instagram_followers) && { label: 'Abonnés Instagram', value: fmtNum(p.instagram_followers) },
         has(p.note_google) && { label: 'Note Google', value: Number(p.note_google).toLocaleString('fr-FR'), sub: has(p.avis_google) ? `${fmtInt(p.avis_google)} avis` : null },
         has(p.chiffre_affaires) && { label: 'Chiffre d’affaires', value: euros(p.chiffre_affaires), sub: has(p.annee_ca) ? `Exercice ${p.annee_ca}` : null },
-        { label: 'Score', value: `${p.score ?? 0}/5`, tone: p.score >= 4 ? 'blue' : undefined },
+        { label: 'Score', value: `${p.score ?? 0}/100`, tone: p.score >= 70 ? 'blue' : undefined,
+          sub: has(p.score_ia) ? `Avis IA : ${p.score_ia}/100` : null },
       ]
     : [
+        { label: 'Score', value: `${p.score ?? 0}/100`, tone: p.score >= 70 ? 'blue' : undefined,
+          sub: has(p.score_ia) ? `Avis IA : ${p.score_ia}/100` : null },
         { label: 'Abonnés', value: fmtNum(p.followers) },
         { label: 'Engagement', value: fmtPct(p.engagement_rate), tone: Number(p.engagement_rate) >= 3 ? 'green' : undefined },
         { label: 'Vues moyennes', value: fmtNum(p.avg_views) },
@@ -166,6 +170,33 @@ function creatorGroups(p) {
   ]
 }
 
+/** Avis de l'IA : score, raison et première phrase personnalisée (utilisée par les séquences). */
+export function AiInsight({ kind, p }) {
+  if (!p.analysed_at || (!p.analyse_ia && !p.accroche_ia)) return null
+  return (
+    <Section title="Avis de l’IA" right={<span className="text-xs text-tx3">{timeAgo(p.analysed_at)}</span>}>
+      <div className="space-y-3">
+        {p.analyse_ia && (
+          <p className="text-sm text-tx leading-relaxed">
+            {p.score_ia != null && <span className="font-mono text-blue-l font-semibold mr-2">{p.score_ia}/100</span>}
+            {p.analyse_ia}
+          </p>
+        )}
+        {p.accroche_ia && (
+          <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
+            <p className="label !text-[11px]">Première phrase proposée</p>
+            <p className="text-sm text-tx">« {p.accroche_ia}. »</p>
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-xs text-tx3">Remplace {'{accroche}'} dans les séquences {kind === 'brand' ? 'de cette marque' : 'de ce créateur'}.</p>
+              <CopyButton text={`${p.accroche_ia}.`} />
+            </div>
+          </div>
+        )}
+      </div>
+    </Section>
+  )
+}
+
 export function Infos({ kind, p, onEdit }) {
   const groups = kind === 'brand' ? brandGroups(p) : creatorGroups(p)
   const missing = groups.flatMap(([, rows]) => rows.filter(([label, v]) => !has(v) && label !== 'Note').map(([label]) => label))
@@ -281,7 +312,6 @@ export function EditForm({ kind, p, onClose }) {
 
   // Un domaine hors liste (ancienne fiche) reste sélectionnable
   const current = p[kind === 'brand' ? 'secteur' : 'niche']
-  const domains = !current || DOMAINS.some(d => d.slug === current) ? DOMAINS : [...DOMAINS, { slug: current, label: domainLabel(current) }]
 
   return (
     <Section title="Modifier la fiche">
@@ -292,7 +322,7 @@ export function EditForm({ kind, p, onClose }) {
               {f.type === 'domain' ? (
                 <select className="select" value={form[f.key]} onChange={e => set(f.key, e.target.value)}>
                   <option value="">Non renseigné</option>
-                  {domains.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                  <DomainOptions extra={current} />
                 </select>
               ) : (
                 <input

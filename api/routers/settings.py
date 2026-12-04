@@ -16,12 +16,14 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 import vault
-from db import execute, get_setting, set_setting
+import demo
+from db import execute, get_setting, is_demo, set_setting
 
 router = APIRouter()
 public_router = APIRouter()          # retour OAuth Google : appelé par le navigateur, sans clé admin
 
-INTEGRATION_KEYS = ["hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username", "instagram_password"]
+INTEGRATION_KEYS = ["hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username", "instagram_password",
+                    "openrouter_api_key"]
 SCOPES = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly"
 SMTP_BLOCKED = ("Connexion au serveur d'envoi impossible. Railway bloque le SMTP sortant hors offre Pro : "
                 "utilise la connexion Google, ou passe le projet en Pro.")
@@ -111,6 +113,8 @@ def test_imap(email: str, password: str, host: str, port: int) -> str | None:
 
 @router.get("")
 def get_settings(request: Request):
+    if is_demo():
+        return demo.settings()
     mail, mail_secret = get_setting("mail")
     google, google_secret = get_setting("google_oauth")
     _, keys = get_setting("integrations")
@@ -120,6 +124,8 @@ def get_settings(request: Request):
     if seen:
         online = (datetime.now(timezone.utc) - datetime.fromisoformat(seen)).total_seconds() < 180
     worker_keys = worker.get("keys") or {}
+    llm, _ = get_setting("llm_state")
+    now = datetime.now(timezone.utc).isoformat()
     return {
         "secrets_ready": vault.available(),
         "mail": {
@@ -133,6 +139,11 @@ def get_settings(request: Request):
                    "redirect_uri": f"{api_url(request)}/oauth/google/callback"},
         "integrations": {k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS},
         "worker": {"online": online, "seen_at": seen, "mail": worker.get("mail", False)},
+        "llm": {"models": llm.get("models", 0), "budget": int(os.environ.get("LLM_DAILY_REQUESTS", "45")),
+                "requests_today": llm.get("requests", 0) if llm.get("day") == now[:10] else 0, "calls_today": llm.get("calls", 0) if llm.get("day") == now[:10] else 0,
+                "cooling": sorted(m for m, until in (llm.get("cooldown") or {}).items() if until > now),
+                "paused_until": llm.get("paused_until") if llm.get("paused_until", "") > now else None,
+                "last_model": llm.get("last_model"), "last_ok_at": llm.get("last_ok_at"), "last_error": llm.get("last_error")},
     }
 
 

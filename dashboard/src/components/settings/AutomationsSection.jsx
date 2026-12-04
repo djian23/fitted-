@@ -23,7 +23,12 @@ const TASKS = [
   {
     id: 'score_all', name: 'Calcul des scores',
     when: 'Toutes les 5 min, tous les jours',
-    what: 'Recalcule la note de 0 à 5 de chaque prospect et passe en « Qualifié » ceux qui atteignent 3 et sont joignables. Ne fait jamais reculer un statut.',
+    what: 'Recalcule le score sur 100 de chaque prospect (joignabilité, boutique en ligne, publicité, audience, engagement, activité…) et passe en « Qualifié » ceux qui atteignent 40 et sont joignables. Quand l’IA a donné son avis, il compte pour 40 % du score. Ne fait jamais reculer un statut.',
+  },
+  {
+    id: 'analyse_ia', name: 'Analyse IA des prospects', needsLlm: true,
+    when: 'Toutes les 20 min, tous les jours',
+    what: 'Fait lire 30 fiches à une IA gratuite (OpenRouter) : avis sur 100, raison en une phrase, première phrase de message personnalisée et domaine deviné s’il manque. Quand un modèle gratuit atteint sa limite, le robot passe tout seul au suivant. Seules les infos publiques de la fiche sont envoyées (jamais d’email ni de téléphone).',
   },
   {
     id: 'recurring_searches', name: 'Recherches récurrentes',
@@ -126,6 +131,7 @@ export default function AutomationsSection({ settings }) {
                   <span>{t.when}</span>
                 </p>
                 {t.needsMail && !mailReady && <p className="text-xs text-amber">Ne fait rien tant qu’aucune boîte mail n’est connectée.</p>}
+                {t.needsLlm && !settings.integrations?.openrouter_api_key && <p className="text-xs text-amber">Ne fait rien tant que la clé OpenRouter n’est pas enregistrée (Outils de recherche).</p>}
               </div>
               <div className="md:w-60 shrink-0 space-y-2.5 md:text-right">
                 <div className="text-xs text-tx3 space-y-1.5">

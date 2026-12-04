@@ -10,10 +10,26 @@ export const auth = {
   },
 }
 
+// Mode démo : propre à l'onglet (sessionStorage). L'API sert alors un CRM rempli de données fictives.
+const DEMO_STORAGE = 'fitted_demo'
+export const demo = {
+  on: () => sessionStorage.getItem(DEMO_STORAGE) === '1',
+  enter: () => sessionStorage.setItem(DEMO_STORAGE, '1'),
+  leave: () => sessionStorage.removeItem(DEMO_STORAGE),
+  /** Ouvre le CRM en démo dans un nouvel onglet (l'onglet actuel reste sur les vraies données). */
+  open: () => window.open(`${window.location.origin}/?demo=1`, '_blank', 'noopener'),
+}
+if (new URLSearchParams(window.location.search).get('demo') === '1') {
+  demo.enter()
+  const url = new URL(window.location.href)
+  url.searchParams.delete('demo')
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+}
+
 async function raw(path, opts = {}) {
   const r = await fetch(`${BASE}${path}`, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', 'x-api-key': auth.get(), ...opts.headers },
+    headers: { 'Content-Type': 'application/json', 'x-api-key': auth.get(), ...(demo.on() ? { 'x-demo': '1' } : {}), ...opts.headers },
   })
   if (r.status === 401) {
     auth.clear()
@@ -105,6 +121,9 @@ export const api = {
   saveIntegrations: (data) => put('/api/settings/integrations', data),
   jobs:             () => req('/api/jobs'),
   triggerJob:       (job) => post(`/api/jobs/${job}`),
+
+  // Démo
+  resetDemo:        () => post('/api/demo/reset'),
 }
 
 // Les écrans qui affichent des prospects se rafraîchissent quand une fiche change.

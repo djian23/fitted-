@@ -176,6 +176,9 @@ const SAMPLE_CREATORS = {
   tech:      { nom: 'Nicolas Faure',  instagram_handle: 'nico.teste',         ville: 'Paris',       followers: 36800 },
   animaux:   { nom: 'Clara Michel',   instagram_handle: 'clara.et.pixel',     ville: 'Strasbourg',  followers: 14200 },
 }
+// Domaines sans fiche d'exemple dédiée : une marque et un créateur neutres (le domaine affiché reste le bon)
+const SAMPLE_BRAND_DEFAULT   = { nom: 'Atelier Belvédère', domaine: 'atelier-belvedere.fr', instagram_handle: 'atelierbelvedere', ville: 'Lyon' }
+const SAMPLE_CREATOR_DEFAULT = { nom: 'Camille Dubois', instagram_handle: 'camille.partage', ville: 'Lyon', followers: 21300 }
 
 // Plusieurs fiches types : l'accroche et les variables changent selon ce que l'on sait du prospect
 export const SAMPLE_PROFILES = {
@@ -204,7 +207,7 @@ export function sampleProspect(kind, domain, profileId) {
   const slug = DOMAINS.some(d => d.slug === domain) ? domain : 'mode'
   const profiles = SAMPLE_PROFILES[kind]
   const profile = profiles.find(x => x.id === profileId) || profiles[0]
-  const brand = SAMPLE_BRANDS[slug], creator = SAMPLE_CREATORS[slug]
+  const brand = SAMPLE_BRANDS[slug] || SAMPLE_BRAND_DEFAULT, creator = SAMPLE_CREATORS[slug] || SAMPLE_CREATOR_DEFAULT
   if (kind === 'brand') {
     const p = { ...profile.build(brand), secteur: slug }
     const vars = variablesOf('brand', p)

@@ -6,6 +6,7 @@ import { ExportButton, Filters, KindSeg, ProspectRows, WORDS, countLabel, usePro
 import { useProspect } from '../components/prospect-context'
 import { Alert, Field, Modal, Page, PageHeader, prospectName, statusLabel } from '../components/ui'
 import { CITIES, CLIENT_STATUS, DOMAINS, domainLabel, statusesOf } from '../lib/domains'
+import DomainOptions from '../components/DomainOptions'
 
 export default function Prospects() {
   const list = useProspectList('prospects')
@@ -227,7 +228,7 @@ function AddModal({ kind, onClose }) {
             <Field label="Domaine">
               <select className="select" {...bind('secteur')}>
                 <option value="">À préciser</option>
-                {DOMAINS.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                <DomainOptions />
               </select>
             </Field>
             <Field label="Email de contact">
@@ -263,7 +264,7 @@ function AddModal({ kind, onClose }) {
             <Field label="Domaine">
               <select className="select" {...bind('niche')}>
                 <option value="">À préciser</option>
-                {DOMAINS.map(d => <option key={d.slug} value={d.slug}>{d.label}</option>)}
+                <DomainOptions />
               </select>
             </Field>
             <Field label="Abonnés">

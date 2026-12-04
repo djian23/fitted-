@@ -26,6 +26,12 @@ const TOOLS = [
     link: ['https://www.facebook.com/ads/library/api', 'Bibliothèque publicitaire Meta'],
     masculine: true,
   },
+  {
+    key: 'openrouter_api_key', name: 'OpenRouter (IA gratuite)', field: 'Clé OpenRouter',
+    use: 'Analyse chaque prospect avec des modèles d’IA gratuits : avis sur 100, raison, première phrase de message personnalisée. Quand un modèle atteint sa limite, le robot passe tout seul au suivant.',
+    without: 'Sans elle, le score reste calculé par les règles et l’accroche est générée sans IA.',
+    link: ['https://openrouter.ai/settings/keys', 'openrouter.ai'],
+  },
 ]
 
 export default function ToolsSection({ settings, reload }) {
@@ -38,7 +44,7 @@ export default function ToolsSection({ settings, reload }) {
         Une clé enregistrée n’est plus jamais affichée : tu peux seulement la remplacer ou l’effacer.
       </SectionHead>
       <div className="grid gap-4 lg:grid-cols-2">
-        {TOOLS.map(t => <KeyCard key={t.key} tool={t} configured={integrations[t.key]} ready={ready} reload={reload} />)}
+        {TOOLS.map(t => <KeyCard key={t.key} tool={t} configured={integrations[t.key]} ready={ready} reload={reload} llm={settings.llm} />)}
         <InstagramCard integrations={integrations} ready={ready} reload={reload} />
       </div>
     </div>
@@ -57,7 +63,7 @@ function CardHead({ name, pill, children }) {
   )
 }
 
-function KeyCard({ tool, configured, ready, reload }) {
+function KeyCard({ tool, configured, ready, reload, llm }) {
   const [value, setValue] = useState('')
   const save = useSave()
   const [erasing, setErasing] = useState(false)
@@ -84,6 +90,7 @@ function KeyCard({ tool, configured, ready, reload }) {
       <CardHead name={tool.name} pill={<StatePill tone={configured ? 'green' : 'amber'}>{configured ? `Configuré${e_}` : `Manquant${e_}`}</StatePill>}>
         {tool.use} {!configured && <span className="text-tx3">{tool.without}</span>}
       </CardHead>
+      {tool.key === 'openrouter_api_key' && configured && <LlmStatus llm={llm} />}
       <Field label={configured ? `Remplacer ${tool.masculine ? 'le jeton' : 'la clé'}` : tool.field} className="flex-1">
         <SecretInput value={value} onChange={setValue} disabled={!ready}
           placeholder={configured ? (tool.masculine ? 'Coller le nouveau jeton' : 'Coller la nouvelle clé') : `Coller ${tool.masculine ? 'le jeton' : 'la clé'} ici`} />
@@ -154,5 +161,30 @@ function InstagramCard({ integrations, ready, reload }) {
         <span className="text-xs sm:ml-auto"><Ext href="https://www.instagram.com/accounts/emailsignup/">Créer un compte Instagram</Ext></span>
       </SaveBar>
     </form>
+  )
+}
+
+/** État de la rotation des modèles gratuits, tel que le robot le rapporte. */
+function LlmStatus({ llm }) {
+  if (!llm) return null
+  const cooling = llm.cooling || []
+  const short = (m) => m.split('/').pop().replace(':free', '')
+  return (
+    <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 text-xs text-tx2 space-y-1.5">
+      <p>
+        <span className="text-tx font-semibold tabular-nums">{llm.models || '—'}</span> modèles gratuits disponibles ·{' '}
+        <span className="text-tx font-semibold tabular-nums">{llm.requests_today || 0}</span> / {llm.budget || 45} requêtes aujourd’hui
+        {llm.last_model && <> · dernier utilisé : <span className="font-mono text-tx">{short(llm.last_model)}</span></>}
+      </p>
+      {cooling.length > 0 && (
+        <p>En pause (limite atteinte, relais pris par les suivants) : <span className="font-mono">{cooling.map(short).join(', ')}</span></p>
+      )}
+      {llm.paused_until && <p className="text-amber">Quota gratuit du jour atteint chez OpenRouter : reprise demain matin.</p>}
+      <p className="text-tx3">
+        Le quota gratuit d’OpenRouter vaut pour tout le compte (50 requêtes par jour, 1 000 après un achat unique de 10 $ de crédits) :
+        la rotation évite les modèles saturés, elle ne donne pas plus de requêtes.
+      </p>
+      {!llm.calls_today && llm.last_error && <p className="text-tx3">Dernière erreur : {llm.last_error}</p>}
+    </div>
   )
 }

@@ -91,7 +91,7 @@ export default function SequenceCard({ seq, settings, onChanged, onEdit, onDupli
         {seq.auto_enroll ? (
           <span>
             Inscription automatique : <span className="text-tx">{seq.auto_domaine ? domainLabel(seq.auto_domaine) : 'tous les domaines'}</span>
-            {' · '}<span className="text-tx">{seq.auto_score_min > 0 ? `score ${seq.auto_score_min} et plus` : 'tous les scores'}</span>
+            {' · '}<span className="text-tx">{seq.auto_score_min > 0 ? `score ${seq.auto_score_min}/100 et plus` : 'tous les scores'}</span>
             {!seq.active && <span className="text-tx3"> (suspendue pendant la pause)</span>}
           </span>
         ) : (

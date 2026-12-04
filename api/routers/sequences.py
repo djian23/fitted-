@@ -24,7 +24,7 @@ class SequenceCreate(BaseModel):
     steps: list[Step] = Field(min_length=1, max_length=8)
     auto_enroll: bool = False
     auto_domaine: Optional[str] = None
-    auto_score_min: int = Field(3, ge=0, le=5)
+    auto_score_min: int = Field(50, ge=0, le=100)
 
 
 class SequenceUpdate(BaseModel):
@@ -33,7 +33,7 @@ class SequenceUpdate(BaseModel):
     steps: Optional[list[Step]] = Field(None, min_length=1, max_length=8)
     auto_enroll: Optional[bool] = None
     auto_domaine: Optional[str] = None
-    auto_score_min: Optional[int] = Field(None, ge=0, le=5)
+    auto_score_min: Optional[int] = Field(None, ge=0, le=100)
 
 
 class Enroll(BaseModel):

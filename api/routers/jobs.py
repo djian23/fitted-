@@ -4,7 +4,7 @@ from db import execute, fetchall
 
 router = APIRouter()
 
-JOBS = {"enrich_websites", "score_all", "send_sequences", "poll_replies", "recurring_searches"}
+JOBS = {"enrich_websites", "score_all", "send_sequences", "poll_replies", "recurring_searches", "analyse_ia"}
 
 
 @router.get("")

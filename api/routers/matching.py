@@ -48,9 +48,40 @@ def match_score(brand: dict, creator: dict) -> tuple[int, list[str]]:
     return min(score, 100), why
 
 
-DOMAIN_FR = {"mode": "mode", "beaute": "beauté", "food": "food", "sport": "sport & fitness", "lifestyle": "lifestyle",
-             "maison": "maison & déco", "voyage": "voyage", "bijoux": "bijoux & accessoires", "bienetre": "bien-être",
-             "famille": "famille", "tech": "tech", "animaux": "animaux"}
+# Libellé inséré tel quel dans « créateur de contenu … », « Un créateur … pour X » et « une marque … ».
+# Mêmes identifiants que worker/domains.py.
+DOMAIN_FR = {
+    # Mode & accessoires
+    "mode": "mode", "modehomme": "mode homme", "chaussures": "chaussures & sneakers", "maroquinerie": "maroquinerie",
+    "lingerie": "lingerie", "lunettes": "lunettes & optique", "bijoux": "bijoux", "montres": "montres",
+    "secondemain": "seconde main", "luxe": "luxe",
+    # Beauté & bien-être
+    "beaute": "beauté", "parfums": "parfum", "coiffure": "coiffure", "ongles": "ongles & esthétique",
+    "bienetre": "bien-être", "yoga": "yoga & méditation", "nutrition": "nutrition", "spa": "spa & massages",
+    # Santé & médical
+    "pharmacie": "parapharmacie", "dentaire": "santé dentaire", "audition": "audition", "kine": "kiné & ostéo",
+    "cliniques": "santé", "materielmedical": "matériel médical", "santementale": "santé mentale",
+    # Alimentation & restauration
+    "food": "food", "restaurants": "restauration", "boulangerie": "boulangerie-pâtisserie", "epicerie": "épicerie fine",
+    "cafe": "café & thé", "vins": "vins & spiritueux", "bio": "bio & végétal", "traiteur": "food & traiteur",
+    # Maison & quotidien
+    "lifestyle": "lifestyle", "maison": "maison & déco", "mobilier": "mobilier", "jardin": "jardin & plantes",
+    "bricolage": "bricolage", "cuisine": "cuisine & arts de la table", "electromenager": "électroménager",
+    # Famille & animaux
+    "famille": "famille", "bebe": "bébé & puériculture", "jouets": "jouets & jeux", "animaux": "animaux",
+    # Sport & loisirs
+    "sport": "sport", "fitness": "fitness", "outdoor": "outdoor & rando", "velo": "vélo", "glisse": "sports de glisse",
+    "jeuxvideo": "jeux vidéo", "livres": "livres & culture", "musique": "musique", "photo": "photo & vidéo",
+    "loisirscreatifs": "loisirs créatifs",
+    # Voyage & sorties
+    "voyage": "voyage", "hotels": "hôtellerie", "evenementiel": "événementiel", "mariage": "mariage",
+    # Tech & services
+    "tech": "tech", "applications": "applis & logiciels", "ecommerce": "e-commerce", "immobilier": "immobilier",
+    "auto": "auto & moto", "finance": "finance & assurance", "formation": "formation", "emploi": "emploi & RH",
+    "b2b": "B2B",
+    # Engagé & local
+    "ecologie": "écoresponsable", "associations": "solidaire", "artisans": "fait main",
+}
 
 
 def _n(v) -> str:

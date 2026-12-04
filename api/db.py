@@ -1,6 +1,7 @@
 import json
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 import psycopg2
 import psycopg2.extras
@@ -9,12 +10,22 @@ import vault
 
 psycopg2.extras.register_uuid()
 
+# Mode démo : la requête lit et écrit dans le schéma « demo » (données fictives) au lieu des vraies tables.
+DEMO: ContextVar[bool] = ContextVar("demo", default=False)
+
+
+def is_demo() -> bool:
+    return DEMO.get()
+
 
 @contextmanager
-def cursor():
+def cursor(schema: str | None = None):
     conn = psycopg2.connect(os.environ["DATABASE_URL"])
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            schema = schema or ("demo" if DEMO.get() else None)
+            if schema:
+                cur.execute(f"SET search_path TO {schema}")
             yield cur
             conn.commit()
     except Exception:

@@ -318,3 +318,127 @@ DO $$ BEGIN
   CREATE TRIGGER matches_updated_at BEFORE UPDATE ON matches
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- ── Analyse par IA (modèles gratuits) ─────────────────────────────────────────
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS score_ia     INTEGER,      -- adéquation jugée par l'IA, sur 100
+  ADD COLUMN IF NOT EXISTS analyse_ia   TEXT,         -- en une phrase : pourquoi
+  ADD COLUMN IF NOT EXISTS accroche_ia  TEXT,         -- première phrase personnalisée
+  ADD COLUMN IF NOT EXISTS analysed_at  TIMESTAMPTZ;
+ALTER TABLE creators
+  ADD COLUMN IF NOT EXISTS score_ia     INTEGER,
+  ADD COLUMN IF NOT EXISTS analyse_ia   TEXT,
+  ADD COLUMN IF NOT EXISTS accroche_ia  TEXT,
+  ADD COLUMN IF NOT EXISTS analysed_at  TIMESTAMPTZ;
+
+-- Nombre de créateurs qui ont déjà cité la marque dans une collaboration (signal d'achat le plus fort)
+ALTER TABLE brands ADD COLUMN IF NOT EXISTS cite_par_createurs INTEGER DEFAULT 0;
+
+-- Mots repérés dans la bio / le site qui signalent un bon prospect (« code promo », « collab »…)
+ALTER TABLE brands   ADD COLUMN IF NOT EXISTS signaux TEXT[];
+ALTER TABLE creators ADD COLUMN IF NOT EXISTS signaux TEXT[];
+
+-- ── Score sur 100 ─────────────────────────────────────────────────────────────
+-- Une seule définition, utilisée par le robot (worker) et par le mode démo.
+-- Marque : joignable (30) · boutique en ligne (20) · publicité (20) · audience (12) · profil (18)
+CREATE OR REPLACE FUNCTION brand_score_base(b brands) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+  SELECT LEAST(100,
+      LEAST(30, CASE WHEN b.email_decideur IS NOT NULL THEN 20 WHEN b.email_contact IS NOT NULL THEN 12 ELSE 0 END
+              + CASE WHEN b.instagram_handle IS NOT NULL THEN 6 ELSE 0 END
+              + CASE WHEN b.telephone IS NOT NULL THEN 4 ELSE 0 END
+              + CASE WHEN b.prenom_decideur IS NOT NULL THEN 4 ELSE 0 END)
+    + CASE WHEN b.domaine IS NOT NULL THEN 5 ELSE 0 END
+    + CASE WHEN COALESCE(b.est_ecommerce, FALSE) THEN 12 ELSE 0 END
+    + CASE WHEN b.plateforme IN ('Shopify', 'WooCommerce', 'PrestaShop', 'WiziShop', 'Magento', 'BigCommerce') THEN 3 ELSE 0 END
+    + CASE WHEN COALESCE(b.a_pub_meta, FALSE) THEN 14 ELSE 0 END
+    + CASE WHEN COALESCE(b.nb_pubs_meta, 0) >= 5 THEN 6 WHEN COALESCE(b.nb_pubs_meta, 0) >= 2 THEN 3 ELSE 0 END
+    + CASE WHEN b.instagram_followers BETWEEN 1000 AND 300000 THEN 12
+           WHEN b.instagram_followers > 300000 THEN 6
+           WHEN b.instagram_followers > 0 THEN 4 ELSE 0 END
+    + CASE WHEN b.secteur IS NOT NULL THEN 6 ELSE 0 END
+    + CASE WHEN b.ville IS NOT NULL THEN 2 ELSE 0 END
+    + CASE WHEN b.description IS NOT NULL THEN 2 ELSE 0 END
+    + CASE WHEN b.chiffre_affaires BETWEEN 100000 AND 50000000 THEN 6
+           WHEN b.effectif IS NOT NULL OR b.chiffre_affaires IS NOT NULL THEN 3 ELSE 0 END
+    + CASE WHEN b.note_google >= 4.3 THEN 2 ELSE 0 END
+    + LEAST(10, 3 * COALESCE(cardinality(b.signaux), 0))
+    + CASE WHEN COALESCE(b.cite_par_createurs, 0) >= 3 THEN 12 WHEN COALESCE(b.cite_par_createurs, 0) > 0 THEN 8 ELSE 0 END)::INTEGER
+$$;
+
+-- Créateur : taille micro (15) · engagement (25) · vues (10) · joignable (15) · partenariats (10) · actif (15) · France (5) · niche (5)
+CREATE OR REPLACE FUNCTION creator_score_base(c creators) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+  SELECT LEAST(100,
+      CASE WHEN c.followers BETWEEN 5000 AND 100000 THEN 15
+           WHEN c.followers BETWEEN 2000 AND 250000 THEN 8 ELSE 0 END
+    + LEAST(25, ROUND(COALESCE(c.engagement_rate, 0) * 5))
+    + CASE WHEN COALESCE(c.avg_views, 0) >= GREATEST(5000, COALESCE(c.followers, 0) * 0.3) THEN 10
+           WHEN COALESCE(c.avg_views, 0) >= 2000 THEN 5 ELSE 0 END
+    + CASE WHEN c.email IS NOT NULL THEN 15
+           WHEN c.website IS NOT NULL OR c.liens IS NOT NULL THEN 4 ELSE 0 END
+    + CASE WHEN COALESCE(c.partenariats_count, 0) >= 3 THEN 10 WHEN COALESCE(c.partenariats_count, 0) > 0 THEN 6 ELSE 0 END
+    + CASE WHEN c.dernier_post_at > NOW() - interval '14 days' THEN 10
+           WHEN c.dernier_post_at > NOW() - interval '45 days' THEN 5 ELSE 0 END
+    + CASE WHEN COALESCE(c.posts_par_semaine, 0) >= 2 THEN 5 WHEN COALESCE(c.posts_par_semaine, 0) >= 1 THEN 2 ELSE 0 END
+    + CASE WHEN c.pays = 'FR' THEN 5 ELSE 0 END
+    + CASE WHEN c.niche IS NOT NULL THEN 5 ELSE 0 END
+    + LEAST(10, 3 * COALESCE(cardinality(c.signaux), 0)))::INTEGER
+$$;
+
+-- Score final : la règle ci-dessus, affinée par l'avis de l'IA quand il existe (60 / 40).
+CREATE OR REPLACE FUNCTION brand_score(b brands) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN b.score_ia IS NULL THEN brand_score_base(b)
+              ELSE ROUND(brand_score_base(b) * 0.6 + b.score_ia * 0.4)::INTEGER END
+$$;
+CREATE OR REPLACE FUNCTION creator_score(c creators) RETURNS INTEGER LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN c.score_ia IS NULL THEN creator_score_base(c)
+              ELSE ROUND(creator_score_base(c) * 0.6 + c.score_ia * 0.4)::INTEGER END
+$$;
+
+ALTER TABLE sequences ALTER COLUMN auto_score_min SET DEFAULT 50;
+
+-- Passage du score sur 5 au score sur 100 (une seule fois)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM settings WHERE key = 'migration_score_100') THEN
+    UPDATE brands   SET score = score * 20 WHERE score BETWEEN 1 AND 5;
+    UPDATE creators SET score = score * 20 WHERE score BETWEEN 1 AND 5;
+    UPDATE sequences SET auto_score_min = auto_score_min * 20 WHERE auto_score_min BETWEEN 1 AND 5;
+    INSERT INTO settings (key, value) VALUES ('migration_score_100', '{"done": true}');
+  END IF;
+END $$;
+
+-- ── Liste d'exclusion permanente (STOP, refus, rebond définitif, suppression) ─
+-- Vérifiée avant tout import et tout envoi : un prospect exclu n'est plus jamais recontacté.
+CREATE TABLE IF NOT EXISTS suppressions (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind       TEXT NOT NULL CHECK (kind IN ('email', 'domain', 'instagram')),
+  value      TEXT NOT NULL,              -- en minuscules, sans @ pour Instagram
+  reason     TEXT,                       -- stop, refus, rebond, suppression, manuel
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE (kind, value)
+);
+
+-- ── Rendement des mots-clés ────────────────────────────────────────────────
+-- Une ligne par mot-clé et par passage : permet de faire tourner les mots-clés,
+-- de reprendre à la page suivante et de garder ceux qui ramènent des prospects qualifiés.
+CREATE TABLE IF NOT EXISTS keyword_runs (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  search_id   UUID,
+  target      TEXT,                      -- brand / creator
+  domaine     TEXT,
+  source      TEXT,                      -- instagram_hashtag, instagram_search, google_maps, meta_ads, registre
+  keyword     TEXT NOT NULL,
+  next_cursor TEXT,                      -- page suivante à reprendre au prochain passage
+  calls       INTEGER DEFAULT 0,         -- appels (payants) consommés
+  found       INTEGER DEFAULT 0,
+  new_count   INTEGER DEFAULT 0,
+  excluded    INTEGER DEFAULT 0,         -- écartés par les mots-clés négatifs
+  ran_at      TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_keyword_runs ON keyword_runs(source, domaine, keyword, ran_at DESC);
+
+ALTER TABLE brands
+  ADD COLUMN IF NOT EXISTS source_keyword TEXT,
+  ADD COLUMN IF NOT EXISTS exclusion      TEXT;   -- raison d'exclusion automatique (revendeur, agence, média…)
+ALTER TABLE creators
+  ADD COLUMN IF NOT EXISTS source_keyword TEXT,
+  ADD COLUMN IF NOT EXISTS exclusion      TEXT;

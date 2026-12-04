@@ -42,7 +42,7 @@ def accroche(kind: str, p: dict, label: str) -> str:
 def variables(kind: str, p: dict) -> dict:
     domaine = p.get("secteur") if kind == "brand" else p.get("niche")
     label = (DOMAINS.get(domaine) or {}).get("label", domaine or "")
-    hook = accroche(kind, p, label)
+    hook = p.get("accroche_ia") or accroche(kind, p, label)
     if kind == "brand":
         return {"prenom": p.get("prenom_decideur"), "nom": p.get("nom_decideur"), "marque": p.get("nom"),
                 "domaine": label.lower(), "ville": p.get("ville"), "site": p.get("domaine"), "accroche": hook,

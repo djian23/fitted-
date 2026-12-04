@@ -45,7 +45,7 @@ function readFilters(sp, kind, scope) {
     domaine:   get('domaine'),
     status:    scope === 'prospects' && prospectStatuses(kind).includes(get('status')) ? get('status') : '',
     has_email: get('has_email') === '1',
-    score_min: Math.min(5, Math.max(0, parseInt(get('score_min'), 10) || 0)),
+    score_min: Math.min(100, Math.max(0, parseInt(get('score_min'), 10) || 0)),
     ville:     get('ville'),
     source:    kind === 'brand' ? get('source') : '',
     taille:    kind === 'creator' && SIZES.some(s => s.id === get('taille')) ? get('taille') : '',
@@ -308,8 +308,7 @@ export function Filters({ list, simple = false }) {
         )}
         <Select label="Score minimum" value={f.score_min || ''} onChange={v => set({ score_min: Number(v) })}>
           <option value="">Tous les scores</option>
-          {[2, 3, 4].map(n => <option key={n} value={n}>Score {n} et plus</option>)}
-          <option value={5}>Score 5 uniquement</option>
+          {[40, 50, 60, 70, 80, 90].map(n => <option key={n} value={n}>Score {n} et plus</option>)}
         </Select>
         {sort}
       </div>

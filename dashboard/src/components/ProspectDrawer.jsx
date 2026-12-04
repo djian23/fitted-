@@ -5,7 +5,7 @@ import { CLIENT_STATUS, statusesOf } from '../lib/domains'
 import EmailComposer from './EmailComposer'
 import EnrollModal from './EnrollModal'
 import { Alert, DomainChip, Drawer, ScoreDots, Spinner, prospectName, statusLabel, useOnChanged } from './ui'
-import { EditForm, Infos, KeyFigures } from './prospect/Infos'
+import { AiInsight, EditForm, Infos, KeyFigures } from './prospect/Infos'
 import { Sequences, TaskModal, Tasks, Timeline } from './prospect/Suivi'
 import { CopyIcon, Icon } from './prospect/outils'
 
@@ -88,6 +88,7 @@ export default function ProspectDrawer({ kind, id, onClose }) {
       </div>
 
       <KeyFigures kind={kind} p={p} timeline={timeline} />
+      <AiInsight kind={kind} p={p} />
 
       {editing
         ? <EditForm kind={kind} p={p} onClose={() => setEditing(false)} />

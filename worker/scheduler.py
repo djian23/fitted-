@@ -13,6 +13,7 @@ JOB_LABELS = {
     "send_sequences": "Envois et relances",
     "poll_replies": "Lecture des réponses",
     "recurring_searches": "Recherches récurrentes",
+    "analyse_ia": "Analyse IA des prospects",
 }
 
 
@@ -26,6 +27,7 @@ def create_scheduler() -> BlockingScheduler:
     s.add_job(_enrich_websites, "interval", minutes=30, id="enrich_websites")
     s.add_job(_send_sequences,  CronTrigger(day_of_week="mon-fri", hour="9-17", minute="*/15"), id="send_sequences")
     s.add_job(_recurring,       CronTrigger(hour=2, minute=30), id="recurring_searches")
+    s.add_job(_analyse,         "interval", minutes=20, id="analyse_ia")
     return s
 
 
@@ -37,6 +39,14 @@ def _enrich_websites():
     done += enrich_brand_instagram(limit=20)
     done += enrich_creator_links(limit=40)
     if done:
+        score_all()
+
+
+def _analyse():
+    """Avis de l'IA (modèles gratuits, avec rotation) puis recalcul des scores."""
+    from enrichment.ai import analyse
+    from enrichment.scoring import score_all
+    if analyse():
         score_all()
 
 
@@ -76,7 +86,8 @@ def _heartbeat():
         "secrets_key": vault.available(),
         "mail": bool(load_config()),
         "keys": {k: bool(get_key(k)) for k in
-                 ("hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username")},
+                 ("hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username",
+                  "openrouter_api_key")},
     }, {})
 
 
@@ -86,6 +97,7 @@ MANUAL_JOBS = {
     "send_sequences": _send_sequences,
     "poll_replies": _poll_replies,
     "recurring_searches": _recurring,
+    "analyse_ia": _analyse,
 }
 
 
