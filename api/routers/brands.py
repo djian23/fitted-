@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Query, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-from db import fetchall, fetchone, execute
+from db import fetchall, fetchone, execute, count
 
 router = APIRouter()
 
@@ -13,8 +13,9 @@ class BrandUpdate(BaseModel):
 def list_brands(
     status:    Optional[str] = Query(None),
     secteur:   Optional[str] = Query(None),
+    search:    Optional[str] = Query(None),
     score_min: int           = Query(0),
-    limit:     int           = Query(50),
+    limit:     int           = Query(50, le=200),
     offset:    int           = Query(0),
 ):
     conditions = ["score >= %s"]
@@ -25,13 +26,16 @@ def list_brands(
     if secteur:
         conditions.append("secteur = %s")
         params.append(secteur)
+    if search:
+        conditions.append("(nom ILIKE %s OR domaine ILIKE %s)")
+        params += [f"%{search}%"] * 2
     where = " AND ".join(conditions)
-    params += [limit, offset]
+    total = count(f"SELECT COUNT(*) FROM brands WHERE {where}", params)
     rows = fetchall(
-        f"SELECT * FROM brands WHERE {where} ORDER BY score DESC LIMIT %s OFFSET %s",
-        params,
+        f"SELECT * FROM brands WHERE {where} ORDER BY score DESC, created_at DESC LIMIT %s OFFSET %s",
+        params + [limit, offset],
     )
-    return {"data": rows, "total": len(rows)}
+    return {"data": rows, "total": total}
 
 @router.get("/{brand_id}")
 def get_brand(brand_id: str):

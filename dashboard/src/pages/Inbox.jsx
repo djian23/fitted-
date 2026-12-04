@@ -13,6 +13,7 @@ const DIR_COLORS = {
 export default function Inbox() {
   const [messages, setMessages] = useState([])
   const [loading,  setLoading]  = useState(true)
+  const [error, setError] = useState('')
   const [dir,      setDir]      = useState('')
   const [type,     setType]     = useState('')
   const [page,     setPage]     = useState(1)
@@ -21,9 +22,10 @@ export default function Inbox() {
 
   const load = useCallback(() => {
     setLoading(true)
+    setError('')
     api.messages({ direction: dir, type, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
-      .then(d => { setMessages(d.items || d); setTotal(d.total || d.length) })
-      .catch(console.error)
+      .then(d => { setMessages(d.data); setTotal(d.total) })
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [dir, type, page])
 
@@ -69,6 +71,8 @@ export default function Inbox() {
       </div>
 
       {/* Message list */}
+      {error && <p className="text-sm text-red">{error}</p>}
+
       <div className="card divide-y divide-white/5">
         {loading ? (
           <div className="py-16 text-center text-tx3">Chargement…</div>

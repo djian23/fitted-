@@ -9,10 +9,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger("fitted-worker")
 
-from scheduler import create_scheduler
+from scheduler import create_scheduler, fail_interrupted_jobs
 
 def main():
     logger.info("Fitted Worker démarrage")
+    try:
+        fail_interrupted_jobs()
+    except Exception as e:
+        logger.warning(f"Nettoyage des jobs interrompus impossible : {e}")
     scheduler = create_scheduler()
 
     def shutdown(sig, frame):

@@ -74,7 +74,8 @@ def update_brand(brand_id: str, data: dict):
 
 def get_brands_for_enrichment(limit: int = 50) -> list:
     return fetchall(
-        "SELECT id, domaine FROM brands WHERE email_contact IS NULL AND domaine IS NOT NULL LIMIT %s",
+        "SELECT id, domaine FROM brands WHERE enriched_at IS NULL AND domaine IS NOT NULL "
+        "ORDER BY created_at LIMIT %s",
         [limit],
     )
 

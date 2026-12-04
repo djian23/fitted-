@@ -1,6 +1,7 @@
 import re
 import logging
 import asyncio
+from datetime import datetime, timezone
 from crawl4ai import AsyncWebCrawler
 from database import get_brands_for_enrichment, update_brand
 
@@ -44,7 +45,6 @@ async def crawl_website(url: str) -> dict:
                 "instagram_handle": extract_instagram(combined),
                 "linkedin_url":     m.group(0) if m else None,
                 "est_ecommerce":    detect_ecommerce(result.html or ""),
-                "enriched_at":      "NOW()",
             }
     except Exception as e:
         logger.debug(f"crawl_website {url}: {e}")
@@ -59,11 +59,10 @@ def enrich_brands_websites(limit: int = 50):
         enriched = 0
         for brand in brands:
             info = await crawl_website(brand["domaine"])
-            update = {k: v for k, v in info.items() if v and v != "NOW()"}
-            if info.get("enriched_at"):
-                update["enriched_at"] = "NOW()"
-            if update:
-                update_brand(brand["id"], {k: v for k, v in update.items() if v != "NOW()"})
+            update = {k: v for k, v in info.items() if v}
+            update["enriched_at"] = datetime.now(timezone.utc)
+            update_brand(brand["id"], update)
+            if len(update) > 1:
                 enriched += 1
         return enriched
 

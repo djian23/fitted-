@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Query, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-from db import fetchall, fetchone, execute
+from db import fetchall, fetchone, execute, count
 
 router = APIRouter()
 
@@ -15,8 +15,9 @@ def list_creators(
     niche:         Optional[str] = Query(None),
     followers_min: int           = Query(10000),
     followers_max: int           = Query(100000),
+    search:        Optional[str] = Query(None),
     score_min:     int           = Query(0),
-    limit:         int           = Query(50),
+    limit:         int           = Query(50, le=200),
     offset:        int           = Query(0),
 ):
     conditions = ["followers BETWEEN %s AND %s", "score >= %s"]
@@ -25,13 +26,16 @@ def list_creators(
         conditions.append("status = %s"); params.append(status)
     if niche:
         conditions.append("niche = %s"); params.append(niche)
+    if search:
+        conditions.append("(instagram_handle ILIKE %s OR nom ILIKE %s)")
+        params += [f"%{search}%"] * 2
     where = " AND ".join(conditions)
-    params += [limit, offset]
+    total = count(f"SELECT COUNT(*) FROM creators WHERE {where}", params)
     rows = fetchall(
-        f"SELECT * FROM creators WHERE {where} ORDER BY score DESC LIMIT %s OFFSET %s",
-        params,
+        f"SELECT * FROM creators WHERE {where} ORDER BY score DESC, created_at DESC LIMIT %s OFFSET %s",
+        params + [limit, offset],
     )
-    return {"data": rows, "total": len(rows)}
+    return {"data": rows, "total": total}
 
 @router.get("/{creator_id}")
 def get_creator(creator_id: str):

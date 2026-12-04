@@ -1,4 +1,5 @@
 import { NavLink } from 'react-router-dom'
+import { auth } from '../api'
 
 const links = [
   { to: '/',          label: 'Vue d\'ensemble', icon: HomeIcon },
@@ -33,8 +34,11 @@ export default function Sidebar() {
         {links.slice(4).map(l => <SideLink key={l.to} {...l} />)}
       </nav>
 
-      <div className="px-4 py-3 border-t border-white/8">
+      <div className="px-4 py-3 border-t border-white/8 flex items-center justify-between">
         <p className="font-mono text-[10px] text-tx3">fitted.fr · v1.0</p>
+        <button onClick={auth.clear} className="text-xs font-semibold text-tx3 hover:text-white transition-colors">
+          Déconnexion
+        </button>
       </div>
     </aside>
   )

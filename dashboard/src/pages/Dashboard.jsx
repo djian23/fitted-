@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../api'
 import StatCard from '../components/StatCard'
 import FunnelChart from '../components/FunnelChart'
@@ -33,11 +34,12 @@ export default function Dashboard() {
   const [bp,     setBp]     = useState([])
   const [cp,     setCp]     = useState([])
   const [loading, setLoading] = useState(true)
+  const [error,  setError]  = useState('')
 
   useEffect(() => {
     Promise.all([api.stats(), api.pipelineBrands(), api.pipelineCreators()])
       .then(([s, b, c]) => { setStats(s); setBp(b); setCp(c) })
-      .catch(console.error)
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
 
@@ -50,6 +52,8 @@ export default function Dashboard() {
         <p className="label mb-1">Tableau de bord</p>
         <h1 className="text-2xl font-extrabold text-white tracking-tight">Vue d'ensemble</h1>
       </div>
+
+      {error && <p className="text-sm text-red">{error}</p>}
 
       {loading ? (
         <Skeleton />
@@ -86,7 +90,7 @@ export default function Dashboard() {
             <FunnelChart data={cp} title="Funnel Créateurs" />
           </div>
 
-          {/* Activity — placeholder (backend can add /api/activity later) */}
+          {/* Activité */}
           <div className="card p-5">
             <div className="flex items-center justify-between mb-5">
               <h3 className="text-sm font-bold text-white">Activité — 7 derniers jours</h3>
@@ -102,11 +106,11 @@ export default function Dashboard() {
               { title: 'Créateurs qualifiés', value: stats?.creators?.qualified, link: '/creators?status=qualified', color: 'text-blue-l' },
               { title: 'En attente de réponse', value: stats?.brands?.contacted, link: '/inbox', color: 'text-amber' },
             ].map(item => (
-              <a key={item.title} href={item.link} className="card p-5 hover:bg-s2 transition-colors group">
+              <Link key={item.title} to={item.link} className="card p-5 hover:bg-s2 transition-colors group">
                 <p className="label mb-2">{item.title}</p>
                 <p className={`text-2xl font-extrabold ${item.color}`}>{item.value ?? '—'}</p>
                 <p className="text-xs text-tx3 mt-2 group-hover:text-tx2 transition-colors">Voir →</p>
-              </a>
+              </Link>
             ))}
           </div>
         </>

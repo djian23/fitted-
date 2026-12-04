@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 
+const EMPTY = { nom: '', canal: 'email', target_type: 'brand', steps: [{ body: '', delay_days: 0 }] }
+
 export default function Sequences() {
   const [sequences, setSequences] = useState([])
   const [loading,   setLoading]   = useState(true)
   const [creating,  setCreating]  = useState(false)
-  const [form,      setForm]      = useState({ name: '', canal: 'email', steps: [] })
+  const [error,     setError]     = useState('')
+  const [form,      setForm]      = useState(EMPTY)
 
   useEffect(() => {
     api.sequences()
-      .then(d => setSequences(d.items || d))
-      .catch(console.error)
+      .then(d => setSequences(d.data))
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
 
@@ -28,12 +31,16 @@ export default function Sequences() {
 
   async function handleCreate(e) {
     e.preventDefault()
-    if (!form.name || form.steps.length === 0) return
-    await api.createSequence(form)
-    const d = await api.sequences()
-    setSequences(d.items || d)
-    setForm({ name: '', canal: 'email', steps: [] })
-    setCreating(false)
+    setError('')
+    try {
+      await api.createSequence(form)
+      const d = await api.sequences()
+      setSequences(d.data)
+      setForm(EMPTY)
+      setCreating(false)
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   return (
@@ -52,16 +59,23 @@ export default function Sequences() {
       {creating && (
         <form onSubmit={handleCreate} className="card p-6 space-y-5">
           <h3 className="text-sm font-bold text-white">Nouvelle séquence</h3>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-3 gap-4">
             <div>
               <label className="label block mb-1.5">Nom</label>
-              <input className="input" value={form.name} onChange={e => setForm(f => ({...f, name: e.target.value}))} placeholder="Ex: Outreach marques mode" required />
+              <input className="input" value={form.nom} onChange={e => setForm(f => ({...f, nom: e.target.value}))} placeholder="Ex: Outreach marques mode" required />
             </div>
             <div>
               <label className="label block mb-1.5">Canal</label>
               <select className="select" value={form.canal} onChange={e => setForm(f => ({...f, canal: e.target.value}))}>
                 <option value="email">Email</option>
                 <option value="instagram_dm">Instagram DM</option>
+              </select>
+            </div>
+            <div>
+              <label className="label block mb-1.5">Cible</label>
+              <select className="select" value={form.target_type} onChange={e => setForm(f => ({...f, target_type: e.target.value}))}>
+                <option value="brand">Marques</option>
+                <option value="creator">Créateurs</option>
               </select>
             </div>
           </div>
@@ -100,12 +114,14 @@ export default function Sequences() {
 
           <div className="flex justify-end gap-3">
             <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>Annuler</button>
-            <button type="submit" className="btn-blue" disabled={!form.name || form.steps.length === 0}>
+            <button type="submit" className="btn-blue" disabled={!form.nom || form.steps.some(st => !st.body.trim())}>
               Créer la séquence
             </button>
           </div>
         </form>
       )}
+
+      {error && <p className="text-sm text-red">{error}</p>}
 
       {/* List */}
       <div className="space-y-3">
@@ -120,14 +136,15 @@ export default function Sequences() {
           <div key={s.id} className="card p-5 flex items-center justify-between gap-4">
             <div className="flex-1">
               <div className="flex items-center gap-3 mb-1">
-                <span className="text-sm font-bold text-white">{s.name}</span>
+                <span className="text-sm font-bold text-white">{s.nom}</span>
+                <span className="badge text-[10px] bg-white/5 text-tx2">{s.target_type === 'brand' ? 'Marques' : 'Créateurs'}</span>
                 <span className={`badge text-[10px] ${s.canal === 'email' ? 'bg-blue/15 text-blue-t' : 'bg-white/8 text-tx2'}`}>
                   {s.canal === 'email' ? '✉ Email' : '📱 DM'}
                 </span>
               </div>
               <p className="text-xs text-tx3 font-mono">
                 {(s.steps || []).length} étape{(s.steps || []).length > 1 ? 's' : ''} ·{' '}
-                {s.active_count || 0} actifs · {s.completed_count || 0} terminés
+                {s.active_count || 0} actifs · {s.completed_count || 0} terminés · {s.replied_count || 0} réponses
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">

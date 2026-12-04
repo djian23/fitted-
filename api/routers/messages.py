@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 from typing import Optional
-from db import fetchall
+from db import fetchall, count
 
 router = APIRouter()
 
@@ -26,9 +26,12 @@ def list_messages(
     if type:
         conditions.append("m.type = %s"); params.append(type)
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
-    params += [limit, offset]
-    rows = fetchall(f"{BASE_SELECT} {where} ORDER BY m.created_at DESC LIMIT %s OFFSET %s", params)
-    return {"data": rows}
+    total = count(f"SELECT COUNT(*) FROM messages m {where}", params)
+    rows = fetchall(
+        f"{BASE_SELECT} {where} ORDER BY m.created_at DESC LIMIT %s OFFSET %s",
+        params + [limit, offset],
+    )
+    return {"data": rows, "total": total}
 
 @router.get("/inbox")
 def inbox():

@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 
 const STATUS_COLORS = {
@@ -25,17 +26,20 @@ function EngagementBar({ rate = 0 }) {
 export default function Creators() {
   const [creators, setCreators] = useState([])
   const [loading,  setLoading]  = useState(true)
+  const [error, setError] = useState('')
   const [search,   setSearch]   = useState('')
-  const [status,   setStatus]   = useState('')
+  const [params] = useSearchParams()
+  const [status,   setStatus]   = useState(params.get('status') || '')
   const [page,     setPage]     = useState(1)
   const [total,    setTotal]    = useState(0)
   const PER_PAGE = 25
 
   const load = useCallback(() => {
     setLoading(true)
+    setError('')
     api.creators({ search, status, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
-      .then(d => { setCreators(d.items || d); setTotal(d.total || d.length) })
-      .catch(console.error)
+      .then(d => { setCreators(d.data); setTotal(d.total) })
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [search, status, page])
 
@@ -68,6 +72,8 @@ export default function Creators() {
           <option value="replied">Répondus</option>
         </select>
       </div>
+
+      {error && <p className="text-sm text-red">{error}</p>}
 
       <div className="card overflow-hidden">
         <table className="w-full">

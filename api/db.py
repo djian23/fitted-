@@ -38,4 +38,4 @@ def execute(sql: str, params=None) -> dict | None:
 def count(sql: str, params=None) -> int:
     with cursor() as cur:
         cur.execute(sql, params)
-        return cur.fetchone()[0]
+        return next(iter(cur.fetchone().values()))

@@ -5,16 +5,17 @@ const STATUS_META = {
   qualified:  { label: 'Qualifiés',   fill: 'rgba(46,68,255,0.35)' },
   contacted:  { label: 'Contactés',   fill: 'rgba(46,68,255,0.60)' },
   replied:    { label: 'Répondus',    fill: '#2E44FF' },
-  converted:  { label: 'Convertis',  fill: '#8D99FF' },
+  meeting:    { label: 'RDV',         fill: '#8D99FF' },
+  signed:     { label: 'Signés',      fill: '#10B981' },
+  registered: { label: 'Inscrits',    fill: '#10B981' },
 }
 
 function CustomTooltip({ active, payload }) {
   if (!active || !payload?.length) return null
-  const { status, count } = payload[0].payload
-  const meta = STATUS_META[status] || {}
+  const { label, count } = payload[0].payload
   return (
     <div className="bg-s2 border border-white/10 rounded-xl px-3 py-2 text-sm shadow-xl">
-      <p className="font-semibold text-white">{meta.label || status}</p>
+      <p className="font-semibold text-white">{label}</p>
       <p className="text-tx3 font-mono">{count} prospects</p>
     </div>
   )
@@ -23,8 +24,8 @@ function CustomTooltip({ active, payload }) {
 export default function FunnelChart({ data = [], title }) {
   const enriched = data.map(d => ({
     ...d,
-    label: STATUS_META[d.status]?.label || d.status,
-    fill:  STATUS_META[d.status]?.fill || 'rgba(46,68,255,0.3)',
+    label: STATUS_META[d.stage]?.label || d.stage,
+    fill:  STATUS_META[d.stage]?.fill || 'rgba(46,68,255,0.3)',
   }))
 
   return (

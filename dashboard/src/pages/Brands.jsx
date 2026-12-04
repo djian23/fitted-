@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 
 const STATUS_COLORS = {
@@ -22,17 +23,20 @@ function ScoreDots({ score = 0 }) {
 export default function Brands() {
   const [brands,  setBrands]  = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [search,  setSearch]  = useState('')
-  const [status,  setStatus]  = useState('')
+  const [params] = useSearchParams()
+  const [status,  setStatus]  = useState(params.get('status') || '')
   const [page,    setPage]    = useState(1)
   const [total,   setTotal]   = useState(0)
   const PER_PAGE = 25
 
   const load = useCallback(() => {
     setLoading(true)
+    setError('')
     api.brands({ search, status, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
-      .then(d => { setBrands(d.items || d); setTotal(d.total || d.length) })
-      .catch(console.error)
+      .then(d => { setBrands(d.data); setTotal(d.total) })
+      .catch(e => setError(e.message))
       .finally(() => setLoading(false))
   }, [search, status, page])
 
@@ -70,6 +74,8 @@ export default function Brands() {
       </div>
 
       {/* Table */}
+      {error && <p className="text-sm text-red">{error}</p>}
+
       <div className="card overflow-hidden">
         <table className="w-full">
           <thead>

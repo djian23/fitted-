@@ -110,6 +110,18 @@ CREATE INDEX IF NOT EXISTS idx_messages_sent    ON messages(sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ps_next_send     ON prospect_sequences(next_send_at)
   WHERE status = 'active';
 
+-- Demandes de lancement manuel de jobs (dashboard -> worker)
+CREATE TABLE IF NOT EXISTS job_requests (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  job          TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  error        TEXT,
+  requested_at TIMESTAMPTZ DEFAULT NOW(),
+  started_at   TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_job_requests_pending ON job_requests(status, requested_at);
+
 -- Trigger updated_at
 CREATE OR REPLACE FUNCTION set_updated_at()
 RETURNS TRIGGER AS $$
