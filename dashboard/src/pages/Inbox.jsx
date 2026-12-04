@@ -1,16 +1,17 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, notifyChanged } from '../api'
 import { useProspect } from '../components/prospect-context'
 import {
-  Alert, Modal, Page, PageHeader, SENTIMENT, SentimentBadge, Spinner, StatusBadge, fmtDate, fmtInt, statusLabel,
-  timeAgo, useDebounced, useOnChanged,
+  Alert, Modal, SENTIMENT, SentimentBadge, Spinner, StatusBadge, fmtDate, fmtInt, statusLabel,
+  useDebounced, useOnChanged,
 } from '../components/ui'
 import { conversationsApi as conv } from '../lib/conversations-api'
 import { statusesOf } from '../lib/domains'
 import { quickReplies } from '../lib/quick-replies'
 import Mailbox from '../components/inbox/Mailbox'
 import { AccountSelect, ViewSwitch, useMailSummary } from '../components/inbox/common'
+import InboxShell, { Avatar, SearchBar, Tabs, mailDate } from '../components/inbox/Shell'
 
 const PER_PAGE = 50
 
@@ -131,93 +132,81 @@ function Conversations() {
 
   const filtered = Boolean(f.state || f.channel || f.kind || f.sentiment || q || account)
   const [kind, id] = selected ? selected.split(':') : []
+  const [showFilters, setShowFilters] = useState(Boolean(f.channel || f.kind || f.sentiment || account))
+
+  const nFilters = [f.channel, f.kind, f.sentiment, account].filter(Boolean).length
+  const listBody = error ? (
+    <div className="p-3"><Alert tone="error">
+      Impossible de charger les conversations : {error}{' '}
+      <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
+    </Alert></div>
+  ) : !list ? (
+    <div className="py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des conversations…</div>
+  ) : list.length === 0 ? (
+    <Empty filtered={filtered} onReset={() => { setSearch(''); update({ state: '', channel: '', kind: '', sentiment: '', q: '', boite: '' }) }} />
+  ) : (
+    <ul className={`card lg:bg-transparent lg:border-0 lg:rounded-none divide-y divide-white/[0.06] overflow-hidden transition-opacity ${loading ? 'opacity-60' : ''}`}>
+      {list.map(c => <Row key={keyOf(c)} c={c} active={keyOf(c) === selected} onOpen={() => select(c)} />)}
+      {total > list.length && (
+        <li className="p-3">
+          <button type="button" className="btn-ghost w-full" onClick={() => setLimit(l => l + PER_PAGE)} disabled={loading}>
+            {loading ? <Spinner /> : null} Charger plus ({fmtInt(total - list.length)} restantes)
+          </button>
+        </li>
+      )}
+      <li className="hidden lg:block px-4 py-3 text-xs text-tx3">
+        Raccourcis : <Kbd>j</Kbd> <Kbd>k</Kbd> naviguer · <Kbd>r</Kbd> répondre · <Kbd>e</Kbd> traité
+      </li>
+    </ul>
+  )
 
   return (
-    <Page width="max-w-[1400px]">
-      <PageHeader
-        eyebrow="Échanges"
-        title="Inbox"
-        right={counts && (
-          <span className="font-mono text-sm text-tx3 tabular-nums">
-            {fmtInt(counts.state.to_handle)} à traiter · {fmtInt(counts.state.all)} conversation{counts.state.all > 1 ? 's' : ''}
-          </span>
-        )}
-      >
-        <ViewSwitch unread={mail.unread_nouveau} />
-      </PageHeader>
-
-      <div className="lg:grid lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)] lg:gap-5 lg:h-[calc(100vh-15rem)] lg:min-h-[600px]">
-        {/* ── Liste ── */}
-        <section aria-label="Conversations" className="space-y-3 min-w-0 lg:flex lg:flex-col lg:min-h-0 lg:space-y-0 lg:gap-3">
-          <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="État des conversations">
-            {STATES.map(([s, label, dot]) => (
-              <button
-                key={s} type="button" aria-pressed={f.state === s} onClick={() => update({ state: s })}
-                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-full border text-[13px] font-bold transition-colors
-                  ${f.state === s ? 'bg-white border-white text-bg' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
-              >
-                {dot && <span className={`w-2 h-2 rounded-full ${dot}`} />}
-                {label}
-                {counts && <span className="font-mono text-xs font-medium tabular-nums opacity-70">{fmtInt(counts.state[s || 'all'] || 0)}</span>}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
-            <input
-              type="search" className="input col-span-2 sm:col-span-1 lg:col-span-2" placeholder="Rechercher un nom, un email, un message…"
-              value={search} onChange={e => setSearch(e.target.value)} aria-label="Rechercher une conversation"
-            />
-            <FacetSelect label="Canal" all="Tous les canaux" value={f.channel} options={CHANNELS} counts={counts?.channel} onChange={v => update({ channel: v })} />
-            <FacetSelect label="Type" all="Marques et créateurs" value={f.kind} options={KINDS} counts={counts?.kind} onChange={v => update({ kind: v })} />
-            <FacetSelect label="Ton" all="Tous les tons" value={f.sentiment} options={SENTIMENTS} counts={counts?.sentiment} onChange={v => update({ sentiment: v })}
-              className="col-span-2 sm:col-span-1 lg:col-span-2" />
-            <AccountSelect accounts={mail.accounts} value={account} onChange={v => update({ boite: v })} className="col-span-2 sm:col-span-4 lg:col-span-2" />
-          </div>
-
-          {error ? (
-            <Alert tone="error">
-              Impossible de charger les conversations : {error}{' '}
-              <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
-            </Alert>
-          ) : !list ? (
-            <div className="card py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des conversations…</div>
-          ) : list.length === 0 ? (
-            <Empty filtered={filtered} onReset={() => { setSearch(''); update({ state: '', channel: '', kind: '', sentiment: '', q: '', boite: '' }) }} />
-          ) : (
-            <>
-              <ul className={`card divide-y divide-white/8 overflow-hidden lg:flex-1 lg:min-h-0 lg:overflow-y-auto transition-opacity ${loading ? 'opacity-60' : ''}`}>
-                {list.map(c => <Row key={keyOf(c)} c={c} active={keyOf(c) === selected} onOpen={() => select(c)} />)}
-                {total > list.length && (
-                  <li className="p-3">
-                    <button type="button" className="btn-ghost w-full" onClick={() => setLimit(l => l + PER_PAGE)} disabled={loading}>
-                      {loading ? <Spinner /> : null} Charger plus ({fmtInt(total - list.length)} restantes)
-                    </button>
-                  </li>
-                )}
-              </ul>
-              <p className="hidden lg:block text-xs text-tx3 shrink-0">
-                Raccourcis : <Kbd>j</Kbd> <Kbd>k</Kbd> naviguer · <Kbd>r</Kbd> répondre · <Kbd>e</Kbd> traité
-              </p>
-            </>
-          )}
-        </section>
-
-        {/* ── Fil ── */}
-        {selected ? (
-          <Thread key={selected} kind={kind} id={id} onClose={() => select(null)} onChanged={load} onNext={() => move(1)} />
-        ) : (
-          <div className="hidden lg:flex card h-full items-center justify-center text-center px-8">
-            <div className="space-y-2 max-w-sm">
-              <p className="text-base font-bold text-white">Choisis une conversation</p>
-              <p className="text-sm text-tx2">Tous les échanges avec un prospect sont réunis ici : emails, DM, WhatsApp, notes, formulaires et contrats.</p>
+    <InboxShell
+      switcher={<ViewSwitch unread={mail.unread_nouveau} />}
+      search={<SearchBar value={search} onChange={setSearch} label="Rechercher une conversation"
+        placeholder="Rechercher un nom, un email, un message…" />}
+      counts={counts && <>{fmtInt(counts.state.to_handle)} à traiter · {fmtInt(counts.state.all)} conversation{counts.state.all > 1 ? 's' : ''}</>}
+      listHeader={<>
+        <Tabs label="État des conversations" value={f.state} onChange={v => update({ state: v })}
+          items={STATES.map(([s, label, dot]) => ({ value: s, label, dot, count: counts ? fmtInt(counts.state[s || 'all'] || 0) : null }))} />
+        <div className="lg:px-3 lg:py-2 space-y-2">
+          <button type="button" onClick={() => setShowFilters(v => !v)} aria-expanded={showFilters}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-bold transition-colors
+              ${nFilters ? 'bg-blue/15 border-blue/40 text-blue-t' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}>
+            <FilterIcon /> Filtres{nFilters ? ` · ${nFilters}` : ''}
+          </button>
+          {showFilters && (
+            <div className="grid grid-cols-2 gap-2">
+              <FacetSelect label="Canal" all="Tous les canaux" value={f.channel} options={CHANNELS} counts={counts?.channel} onChange={v => update({ channel: v })} />
+              <FacetSelect label="Type" all="Marques et créateurs" value={f.kind} options={KINDS} counts={counts?.kind} onChange={v => update({ kind: v })} />
+              <FacetSelect label="Ton" all="Tous les tons" value={f.sentiment} options={SENTIMENTS} counts={counts?.sentiment} onChange={v => update({ sentiment: v })} />
+              <AccountSelect accounts={mail.accounts} value={account} onChange={v => update({ boite: v })} />
             </div>
-          </div>
-        )}
-      </div>
-    </Page>
+          )}
+        </div>
+      </>}
+      list={listBody}
+      open={Boolean(selected)}
+      reader={<Thread key={selected} kind={kind} id={id} onClose={() => select(null)} onChanged={load} onNext={() => move(1)} />}
+      placeholder={(
+        <div className="space-y-2 max-w-sm">
+          <ChatIcon />
+          <p className="text-base font-bold text-white">Aucune conversation ouverte</p>
+          <p className="text-sm text-tx2">Clique sur une conversation à gauche : tous les échanges avec le prospect s’affichent ici (emails, DM, WhatsApp, notes, formulaires et contrats).</p>
+        </div>
+      )}
+    />
   )
 }
+
+const FilterIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+)
+const ChatIcon = () => (
+  <svg className="mx-auto mb-2 text-tx3" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" />
+  </svg>
+)
 
 const Kbd = ({ children }) => <kbd className="font-mono text-[11px] px-1.5 py-0.5 rounded border border-white/15 bg-white/5 text-tx2">{children}</kbd>
 
@@ -235,28 +224,33 @@ function FacetSelect({ label, all, value, options, counts, onChange, className =
 function Row({ c, active, onOpen }) {
   const badge = stateBadge(c)
   const inbound = c.last?.direction === 'inbound'
+  const todo = c.state === 'to_handle'
   return (
     <li id={`conv-${c.id}`}>
       <button
         type="button" onClick={onOpen} aria-current={active ? 'true' : undefined}
-        className={`w-full text-left px-4 py-3.5 flex flex-col gap-1.5 transition-colors min-w-0
-          ${active ? 'bg-blue/12 shadow-[inset_3px_0_0_#2E44FF]' : 'hover:bg-white/[0.03]'}`}
+        className={`w-full text-left pl-3 pr-4 py-2.5 flex gap-3 transition-colors min-w-0
+          ${active ? 'bg-blue/15 shadow-[inset_3px_0_0_#2E44FF]' : todo ? 'bg-white/[0.035] hover:bg-white/[0.06]' : 'hover:bg-white/[0.04]'}`}
       >
-        <span className="flex items-center gap-2 min-w-0">
-          {c.state === 'to_handle' && <span className="w-2 h-2 rounded-full bg-blue shrink-0" aria-hidden="true" />}
-          <span className={`truncate text-[15px] ${c.state === 'to_handle' ? 'font-extrabold text-white' : 'font-bold text-tx'}`}>{c.name}</span>
-          <span className="text-[11px] text-tx3 shrink-0">{c.kind === 'brand' ? 'Marque' : 'Créateur'}</span>
-          <time className="ml-auto font-mono text-[11px] text-tx3 tabular-nums shrink-0" dateTime={c.last?.at} title={fmtDate(c.last?.at, true)}>
-            {timeAgo(c.last?.at)}
-          </time>
+        <span className="relative mt-0.5"><Avatar name={c.name} size={34} />
+          {todo && <span className="absolute -left-1 -top-0.5 w-2.5 h-2.5 rounded-full bg-blue ring-2 ring-s1" aria-label="À traiter" />}
         </span>
-        <span className="text-[13px] text-tx2 line-clamp-2 break-words">
-          {!inbound && <span className="text-tx3">Vous : </span>}{c.last?.preview || c.last?.subject || '—'}
-        </span>
-        <span className="flex flex-wrap items-center gap-1.5">
-          <span className={`badge ${badge.cls}`}>{badge.label}</span>
-          {c.channels.map(ch => <span key={ch} className="badge bg-white/5 text-tx3">{CHANNELS[ch] || ch}</span>)}
-          <SentimentBadge sentiment={c.sentiment} />
+        <span className="min-w-0 flex-1 flex flex-col gap-0.5">
+          <span className="flex items-baseline gap-2 min-w-0">
+            <span className={`truncate text-[14px] ${todo ? 'font-extrabold text-white' : 'font-semibold text-tx2'}`}>{c.name}</span>
+            <span className="text-[11px] text-tx3 shrink-0">{c.kind === 'brand' ? 'Marque' : 'Créateur'}</span>
+            <time className={`ml-auto shrink-0 text-[12px] tabular-nums ${todo ? 'text-white font-bold' : 'text-tx3'}`} dateTime={c.last?.at} title={fmtDate(c.last?.at, true)}>
+              {mailDate(c.last?.at)}
+            </time>
+          </span>
+          <span className={`truncate text-[13px] ${todo ? 'text-tx' : 'text-tx3'}`}>
+            {!inbound && <span className="text-tx3">Vous : </span>}{c.last?.subject && c.last?.preview ? <><span className={todo ? 'font-bold text-white' : 'text-tx'}>{c.last.subject}</span> — {c.last.preview}</> : (c.last?.preview || c.last?.subject || '—')}
+          </span>
+          <span className="flex items-center gap-1.5 min-w-0 mt-0.5 overflow-hidden [&>*]:shrink-0">
+            <span className={`badge !text-[10px] !py-0 ${badge.cls}`}>{badge.label}</span>
+            {c.channels.map(ch => <span key={ch} className="badge !text-[10px] !py-0 bg-white/5 text-tx3">{CHANNELS[ch] || ch}</span>)}
+            <SentimentBadge sentiment={c.sentiment} />
+          </span>
         </span>
       </button>
     </li>
@@ -349,11 +343,11 @@ function Thread({ kind, id, onClose, onChanged, onNext }) {
   return (
     <section
       aria-label={c ? `Conversation avec ${c.name}` : 'Conversation'}
-      className="fixed inset-0 z-40 bg-bg flex flex-col lg:z-auto lg:inset-auto lg:bg-s1 lg:border lg:border-white/10 lg:rounded-r2 lg:static lg:h-full lg:min-h-0 lg:overflow-hidden"
+      className="fixed inset-0 z-40 bg-bg flex flex-col lg:z-auto lg:inset-auto lg:bg-transparent lg:static lg:h-full lg:min-h-0 lg:overflow-hidden"
     >
       {/* En-tête */}
-      <header className="shrink-0 border-b border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
-        <div className="flex items-start gap-2 min-w-0">
+      <header className="shrink-0 border-b border-white/8 bg-s1 lg:bg-transparent px-3 sm:px-6 py-3 lg:py-4 space-y-2.5">
+        <div className="flex items-start gap-3 min-w-0">
           <button type="button" onClick={onClose} className="lg:hidden p-2 -ml-1 text-tx2 hover:text-white shrink-0" aria-label="Retour aux conversations">
             <BackIcon />
           </button>
@@ -361,7 +355,7 @@ function Thread({ kind, id, onClose, onChanged, onNext }) {
             {c ? (
               <>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-                  <button type="button" onClick={() => open(kind, id)} className="text-left text-lg font-extrabold text-white tracking-tight hover:text-blue-t hover:underline underline-offset-2 break-words min-w-0"
+                  <button type="button" onClick={() => open(kind, id)} className="text-left text-xl sm:text-2xl font-bold text-white tracking-tight hover:text-blue-t hover:underline underline-offset-2 break-words min-w-0"
                     title="Ouvrir la fiche">
                     {c.name}
                   </button>
@@ -378,7 +372,7 @@ function Thread({ kind, id, onClose, onChanged, onNext }) {
       </header>
 
       {/* Échanges */}
-      <div ref={scroller} className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-3">
+      <div ref={scroller} className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6 lg:px-8 py-4 lg:py-5 space-y-3">
         {error ? (
           <Alert tone="error">Impossible de charger la conversation : {error}</Alert>
         ) : !data ? (
@@ -694,6 +688,15 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
   useEffect(() => { setChannel(reply.channel) }, [reply.channel, id])
   const chat = options.find(o => o.channel === channel && o.channel !== 'email')
   useEffect(() => () => clearTimeout(poll.current), [])
+  // Réponse repliée sous le fil (comme Gmail) : « Répondre », une réponse rapide ou la touche r l'ouvre.
+  const [open, setOpen] = useState(false)
+  const area = useRef(null)
+  const openWith = (value) => {
+    if (value != null) setText(value)
+    setOpen(true)
+    setTimeout(() => area.current?.focus(), 0)
+  }
+  useImperativeHandle(ref, () => ({ focus: () => openWith() }), [])   // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!reply.channel) {
     // Pas d'email : les réponses rapides restent utiles, copiées pour un DM ou un WhatsApp envoyé à la main.
@@ -719,7 +722,7 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
     setSending(true); setError('')
     try {
       await conv.reply(kind, id, chat ? { body: text, channel } : { body: text, reply_to: reply.reply_to, subject: reply.subject, channel: 'email' })
-      setText(''); setAi({ busy: false, note: '' })
+      setText(''); setAi({ busy: false, note: '' }); setOpen(false)
       onSent(chat ? `Réponse mise en file d’attente dans le fil ${chat.label} : elle part dans la minute.`
         : 'Réponse mise en file d’attente dans le même fil : elle part dans la minute.')
     } catch (e) {
@@ -731,7 +734,7 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
 
   function apply(s) {
     if (s?.status === 'done' && s.text) {
-      setText(s.text)
+      openWith(s.text)
       setAi({ busy: false, note: s.demo ? 'Suggestion fictive (mode démo). Relis-la avant d’envoyer.' : 'Brouillon rédigé par l’IA : relis-le et adapte-le avant d’envoyer.' })
       return true
     }
@@ -762,11 +765,33 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
     }
   }
 
+  if (!open && !text) {
+    const best = replies.find(r => r.suggested)
+    return (
+      <div className="shrink-0 border-t border-white/8 px-3 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center gap-2">
+        <button type="button" className="btn-ghost rounded-full min-h-[44px] sm:min-h-0 px-5" onClick={() => openWith()} aria-keyshortcuts="r">
+          <ReplyIcon /> Répondre
+        </button>
+        {best && (
+          <button type="button" onClick={() => openWith(best.text)} title="Réponse conseillée d’après le dernier message reçu"
+            className="min-h-[44px] sm:min-h-[34px] px-4 rounded-full border border-blue/60 bg-blue/15 text-blue-t text-xs font-bold">
+            {best.label}
+          </button>
+        )}
+        <button type="button" onClick={() => { setOpen(true); suggest() }} disabled={!data.ai.available || ai.busy}
+          className="min-h-[44px] sm:min-h-[34px] px-4 rounded-full border border-white/10 text-xs font-bold text-tx2 hover:text-white hover:border-white/25 disabled:opacity-50 inline-flex items-center gap-1.5"
+          title={data.ai.available ? 'L’IA rédige un brouillon d’après les derniers messages (adresses et numéros retirés)' : data.ai.reason}>
+          {ai.busy ? <Spinner size={12} /> : <SparkIcon />} Suggérer une réponse
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="shrink-0 border-t border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
       <div className="flex gap-1.5 overflow-x-auto pb-0.5 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="Réponses rapides">
         {replies.map(r => (
-          <button key={r.id} type="button" onClick={() => setText(r.text)}
+          <button key={r.id} type="button" onClick={() => openWith(r.text)}
             className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-full border text-xs font-bold transition-colors
               ${r.suggested ? 'border-blue/60 bg-blue/15 text-blue-t' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
             title={r.suggested ? 'Réponse conseillée d’après le dernier message reçu' : undefined}>
@@ -798,13 +823,14 @@ const Composer = forwardRef(function Composer({ kind, id, data, onSent }, ref) {
       {chat?.paused && <p className="text-[11px] text-amber">Le compte {chat.label} est en pause : la réponse partira à la reprise.</p>}
       <label htmlFor={`reply-${id}`} className="sr-only">Votre réponse</label>
       <textarea
-        id={`reply-${id}`} ref={ref} rows={3} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
+        id={`reply-${id}`} ref={area} rows={5} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
         onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } }}
         placeholder={kind === 'brand' ? 'Votre réponse (vous)…' : 'Ta réponse (tu)…'}
-        className="input w-full resize-y min-h-[84px] max-h-[40vh] text-sm"
+        className="input w-full resize-y min-h-[120px] max-h-[45vh] text-[15px] leading-relaxed"
       />
       {error && <p className="text-xs text-red">{error}</p>}
       <div className="flex items-center justify-between gap-3">
+        {!text.trim() && <button type="button" className="btn-ghost btn-sm shrink-0" onClick={() => setOpen(false)}>Annuler</button>}
         {chat
           ? <p className="text-[11px] text-tx3 min-w-0 truncate">Dans le fil {chat.label}{chat.account ? ` · depuis ${chat.account}` : ''}</p>
           : <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · ${reply.to}${reply.from ? ` · depuis ${reply.from}` : ''}`}>
@@ -827,3 +853,4 @@ const CheckIcon = () => <Svg><path d="M20 6 9 17l-5-5" /></Svg>
 const ClockIcon = () => <Svg><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Svg>
 const SendIcon = () => <Svg><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></Svg>
 const SparkIcon = () => <Svg size={13}><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6" /></Svg>
+const ReplyIcon = () => <Svg><path d="M9 17 4 12l5-5" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></Svg>

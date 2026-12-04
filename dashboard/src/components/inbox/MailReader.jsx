@@ -1,10 +1,11 @@
 // Lecteur de la boîte mail : un email reçu (ou envoyé), ses pièces jointes, et les actions
 // Répondre, Créer la fiche, Rattacher, Ouvrir la fiche, Archiver, Marquer non lu, Catégorie, Exclure l'expéditeur.
-import { forwardRef, useCallback, useEffect, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { notifyChanged } from '../../api'
 import { MAIL_CATEGORIES, mailboxApi } from '../../lib/mailbox-api'
 import { useProspect } from '../prospect-context'
 import { Alert, Modal, Seg, Spinner, fmtDate, useDebounced } from '../ui'
+import { Avatar } from './Shell'
 
 const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 const KIND_LABEL = { brand: 'Marque', creator: 'Créateur' }
@@ -96,57 +97,52 @@ export default function MailReader({ id, multi, onClose, onChanged, onNext }) {
   return (
     <section
       aria-label={data ? `Email : ${data.subject || 'sans objet'}` : 'Email'}
-      className="fixed inset-0 z-40 bg-bg flex flex-col lg:z-auto lg:inset-auto lg:bg-s1 lg:border lg:border-white/10 lg:rounded-r2 lg:static lg:h-full lg:min-h-0 lg:overflow-hidden"
+      className="fixed inset-0 z-40 bg-bg flex flex-col lg:z-auto lg:inset-auto lg:bg-transparent lg:static lg:h-full lg:min-h-0 lg:overflow-hidden"
     >
-      <header className="shrink-0 border-b border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
-        <div className="flex items-start gap-2 min-w-0">
-          <button type="button" onClick={onClose} className="lg:hidden p-2 -ml-1 text-tx2 hover:text-white shrink-0" aria-label="Retour à la liste">
-            <BackIcon />
-          </button>
-          <div className="min-w-0 flex-1">
-            {data ? (
-              <>
-                <h2 className="text-lg font-extrabold text-white tracking-tight break-words">{data.subject || '(sans objet)'}</h2>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                  {cat && <span className={`badge ${cat.cls}`}>{cat.one}</span>}
-                  {sent && <span className="badge bg-white/8 text-tx2">{SEND_STATE[data.status] || data.status}</span>}
-                  {!sent && data.archived && <span className="badge bg-white/5 text-tx3">Archivé</span>}
-                  {p && (
-                    <button type="button" onClick={() => open(p.kind, p.id)} className="badge bg-white/5 text-tx2 hover:text-white max-w-full truncate"
-                      title="Ouvrir la fiche">
-                      {KIND_LABEL[p.kind]} · {p.name}
-                    </button>
-                  )}
-                </div>
-              </>
-            ) : <p className="text-lg font-bold text-tx2 py-1">{error ? 'Email' : 'Chargement…'}</p>}
-          </div>
+      {/* Barre d'actions (comme la barre d'outils de Gmail au-dessus d'un email ouvert) */}
+      <header className="shrink-0 border-b border-white/8 bg-s1 lg:bg-transparent px-2 sm:px-4 py-2 flex items-center gap-1.5 min-w-0">
+        <button type="button" onClick={onClose} className="lg:hidden p-2 text-tx2 hover:text-white shrink-0" aria-label="Retour à la liste">
+          <BackIcon />
+        </button>
+        <div className="min-w-0 flex-1">
+          {data && !sent && (
+            <Actions data={data} busy={busy} onReply={() => composerRef.current?.focus()} onOpen={() => open(p.kind, p.id)}
+              onModal={setModal} onArchive={archive} onUnread={markUnread}
+              onCategory={(c) => act('category', () => mailboxApi.category(realId, c), `Catégorie : ${MAIL_CATEGORIES[c].one}.`)} />
+          )}
+          {data && sent && p && <button type="button" className="btn-ghost btn-sm" onClick={() => open(p.kind, p.id)}>Ouvrir la fiche</button>}
         </div>
-        {data && !sent && (
-          <Actions data={data} busy={busy} onReply={() => composerRef.current?.focus()} onOpen={() => open(p.kind, p.id)}
-            onModal={setModal} onArchive={archive} onUnread={markUnread}
-            onCategory={(c) => act('category', () => mailboxApi.category(realId, c), `Catégorie : ${MAIL_CATEGORIES[c].one}.`)} />
-        )}
-        {data && sent && p && (
-          <div><button type="button" className="btn-ghost btn-sm" onClick={() => open(p.kind, p.id)}>Ouvrir la fiche</button></div>
-        )}
       </header>
 
-      <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-4">
+      <div className="flex-1 overflow-y-auto overscroll-contain">
         {error ? (
-          <Alert tone="error">Impossible de charger l’email : {error}</Alert>
+          <div className="p-4"><Alert tone="error">Impossible de charger l’email : {error}</Alert></div>
         ) : !data ? (
           <div className="py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement…</div>
         ) : (
-          <>
-            <Envelope data={data} sent={sent} multi={multi} />
+          <article className="px-4 sm:px-6 lg:px-8 py-5 lg:py-6 space-y-5 max-w-4xl">
+            <div className="space-y-2">
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight leading-snug break-words">{data.subject || '(sans objet)'}</h2>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {cat && <span className={`badge ${cat.cls}`}>{cat.one}</span>}
+                {sent && <span className="badge bg-white/8 text-tx2">{SEND_STATE[data.status] || data.status}</span>}
+                {!sent && data.archived && <span className="badge bg-white/5 text-tx3">Archivé</span>}
+                {p && (
+                  <button type="button" onClick={() => open(p.kind, p.id)} className="badge bg-white/5 text-tx2 hover:text-white max-w-full truncate"
+                    title="Ouvrir la fiche">
+                    {KIND_LABEL[p.kind]} · {p.name}
+                  </button>
+                )}
+              </div>
+            </div>
+            <Sender data={data} sent={sent} multi={multi} />
             {!sent && data.exclusion && (
               <Alert tone="warn">Expéditeur dans la liste d’exclusion ({data.exclusion.reason} : {data.exclusion.value}) : aucun email ne peut lui être envoyé.</Alert>
             )}
             {sent && data.error && (data.status === 'failed' || data.status === 'bounced') && <Alert tone="error">{data.error}</Alert>}
-            <div className="text-sm text-tx whitespace-pre-wrap break-words leading-relaxed">{data.body || <span className="text-tx3">(message vide)</span>}</div>
+            <div className="text-[15px] text-tx whitespace-pre-wrap break-words leading-7 sm:pl-12">{data.body || <span className="text-tx3">(message vide)</span>}</div>
             {!sent && data.attachments?.length > 0 && (
-              <div className="space-y-2">
+              <div className="space-y-2 sm:pl-12">
                 <p className="label">Pièces jointes ({data.attachments.length})</p>
                 <ul className="flex flex-wrap gap-2">
                   {data.attachments.map((a, i) => (
@@ -160,7 +156,7 @@ export default function MailReader({ id, multi, onClose, onChanged, onNext }) {
                 <p className="text-xs text-tx3">Le CRM garde le nom et la taille des fichiers : ouvre-les depuis ta messagerie.</p>
               </div>
             )}
-          </>
+          </article>
         )}
       </div>
 
@@ -186,19 +182,38 @@ export default function MailReader({ id, multi, onClose, onChanged, onNext }) {
   )
 }
 
-function Envelope({ data, sent, multi }) {
+function Sender({ data, sent, multi }) {
+  const [details, setDetails] = useState(false)
+  const name = sent ? 'Toi' : (data.from_name || data.from_email || 'Expéditeur inconnu')
+  const to = sent ? data.to_email : (data.to || []).join(', ')
   const line = (label, value) => value ? (
-    <div className="flex gap-2 min-w-0"><dt className="text-tx3 shrink-0 w-10">{label}</dt><dd className="min-w-0 break-words text-tx2">{value}</dd></div>
+    <div className="flex gap-2 min-w-0"><dt className="text-tx3 shrink-0 w-12">{label}</dt><dd className="min-w-0 break-words text-tx2">{value}</dd></div>
   ) : null
-  const from = sent ? data.from_email : (data.from_name ? <><b className="text-white font-semibold">{data.from_name}</b> &lt;{data.from_email}&gt;</> : data.from_email)
   return (
-    <dl className="rounded-xl border border-white/8 bg-white/[0.02] px-3.5 py-3 space-y-1 text-[13px]">
-      {line('De', from)}
-      {line('À', sent ? data.to_email : (data.to || []).join(', '))}
-      {!sent && line('Cc', (data.cc || []).join(', '))}
-      {!sent && (multi || data.boxes?.length > 1) && line('Boîte', data.boxes?.join(' · '))}
-      {line('Le', <time dateTime={data.at}>{fmtDate(data.at, true)}</time>)}
-    </dl>
+    <div className="flex gap-3 min-w-0">
+      <Avatar name={sent ? (data.from_email || 'F') : name} size={40} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+          <span className="font-bold text-white break-words">{name}</span>
+          {(sent ? data.from_email : data.from_name && data.from_email) && <span className="text-[13px] text-tx3 break-all">&lt;{sent ? data.from_email : data.from_email}&gt;</span>}
+          <time className="ml-auto text-[12px] text-tx3 shrink-0" dateTime={data.at}>{fmtDate(data.at, true)}</time>
+        </div>
+        <button type="button" onClick={() => setDetails(d => !d)} aria-expanded={details}
+          className="text-[13px] text-tx3 hover:text-tx inline-flex items-center gap-1 max-w-full">
+          <span className="truncate">à {to || '—'}</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`shrink-0 transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        {details && (
+          <dl className="mt-2 rounded-xl border border-white/8 bg-white/[0.02] px-3.5 py-3 space-y-1 text-[13px]">
+            {line('De', sent ? data.from_email : (data.from_name ? `${data.from_name} <${data.from_email}>` : data.from_email))}
+            {line('À', to)}
+            {!sent && line('Cc', (data.cc || []).join(', '))}
+            {!sent && (multi || data.boxes?.length > 1) && line('Boîte', data.boxes?.join(' · '))}
+            {line('Le', <time dateTime={data.at}>{fmtDate(data.at, true)}</time>)}
+          </dl>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -236,11 +251,15 @@ function Actions({ data, busy, onReply, onOpen, onModal, onArchive, onUnread, on
 }
 
 /* ───────── Réponse ───────── */
+// Réponse repliée sous l'email (comme Gmail) : « Répondre » ou la touche r l'ouvre et place le curseur.
 const Composer = forwardRef(function Composer({ id, data, onSent }, ref) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [open, setOpen] = useState(false)
+  const area = useRef(null)
   const reply = data.reply || {}
+  useImperativeHandle(ref, () => ({ focus: () => { setOpen(true); setTimeout(() => area.current?.focus(), 0) } }), [])
 
   if (reply.reason) {
     return <div className="shrink-0 border-t border-white/8 bg-s1 px-3 sm:px-5 py-3"><p className="text-sm text-tx3">{reply.reason}</p></div>
@@ -252,6 +271,7 @@ const Composer = forwardRef(function Composer({ id, data, onSent }, ref) {
     try {
       await mailboxApi.reply(id, { body: text })
       setText('')
+      setOpen(false)
       onSent()
     } catch (e) {
       setError(e.message)
@@ -260,16 +280,29 @@ const Composer = forwardRef(function Composer({ id, data, onSent }, ref) {
     }
   }
 
+  if (!open) {
+    return (
+      <div className="shrink-0 border-t border-white/8 px-3 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center gap-2">
+        <button type="button" className="btn-ghost rounded-full min-h-[44px] sm:min-h-0 px-5" onClick={() => { setOpen(true); setTimeout(() => area.current?.focus(), 0) }}
+          aria-keyshortcuts="r">
+          <ReplyIcon /> Répondre
+        </button>
+        <span className="text-[11px] text-tx3 min-w-0 truncate">à {reply.to}{reply.from ? ` · depuis ${reply.from}` : ''}</span>
+      </div>
+    )
+  }
+
   return (
     <div className="shrink-0 border-t border-white/8 bg-s1 px-3 sm:px-5 py-3 space-y-2.5">
       <label htmlFor={`mail-reply-${id}`} className="sr-only">Ta réponse</label>
       <textarea
-        id={`mail-reply-${id}`} ref={ref} rows={3} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
+        id={`mail-reply-${id}`} ref={area} rows={5} value={text} onChange={e => setText(e.target.value)} aria-keyshortcuts="r"
         onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } }}
-        placeholder="Ta réponse…" className="input w-full resize-y min-h-[84px] max-h-[40vh] text-sm"
+        placeholder="Ta réponse…" className="input w-full resize-y min-h-[120px] max-h-[45vh] text-[15px] leading-relaxed"
       />
       {error && <p className="text-xs text-red">{error}</p>}
       <div className="flex items-center justify-between gap-3">
+        {!text.trim() && <button type="button" className="btn-ghost btn-sm shrink-0" onClick={() => setOpen(false)}>Annuler</button>}
         <p className="text-[11px] text-tx3 min-w-0 truncate" title={`${reply.subject} · à ${reply.to}${reply.from ? ` · depuis ${reply.from}` : ''}`}>
           {reply.subject} · à {reply.to}{reply.from ? ` · depuis ${reply.from}` : ''}
         </p>

@@ -18,7 +18,7 @@ export function ViewSwitch({ unread = 0 }) {
   return (
     <Seg
       value={view} onChange={change} label="Vue de l’inbox"
-      className="mt-3 flex w-full sm:inline-flex sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none"
+      className="flex w-full sm:inline-flex sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none"
       options={[
         ['', 'Conversations'],
         ['mail', <span key="m" className="inline-flex items-center gap-1.5">Boîte mail

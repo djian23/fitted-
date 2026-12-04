@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { MAIL_CATEGORIES, mailboxApi } from '../../lib/mailbox-api'
-import { Alert, Page, PageHeader, Spinner, fmtDate, fmtInt, timeAgo, useDebounced, useOnChanged } from '../ui'
+import { Alert, Spinner, fmtDate, fmtInt, useDebounced, useOnChanged } from '../ui'
 import { AccountSelect, ViewSwitch, useMailSummary } from './common'
+import InboxShell, { Avatar, Pill, Pills, SearchBar, Tabs, mailDate } from './Shell'
 import MailReader from './MailReader'
 
 const PER_PAGE = 50
@@ -92,123 +93,88 @@ export default function Mailbox() {
   const filtered = Boolean(category || unread || q || account)
   const folderCount = (key) => counts ? counts[key === 'inbox' ? 'inbox' : key] : null
 
+  const listBody = error ? (
+    <div className="p-3"><Alert tone="error">
+      Impossible de charger les emails : {error}{' '}
+      <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
+    </Alert></div>
+  ) : !list ? (
+    <div className="py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des emails…</div>
+  ) : list.length === 0 ? (
+    <Empty folder={folder} filtered={filtered} hasAccounts={accounts.length > 0}
+      onReset={() => { setSearch(''); update({ cat: '', nonlu: '', mq: '', boite: '' }) }} />
+  ) : (
+    <ul className={`card lg:bg-transparent lg:border-0 lg:rounded-none divide-y divide-white/[0.06] overflow-hidden transition-opacity ${loading ? 'opacity-60' : ''}`}>
+      {list.map(m => <Row key={keyOf(m)} m={m} multi={multi} active={keyOf(m) === selected} onOpen={() => select(m)} />)}
+      {total > list.length && (
+        <li className="p-3">
+          <button type="button" className="btn-ghost w-full" onClick={() => setLimit(l => l + PER_PAGE)} disabled={loading}>
+            {loading ? <Spinner /> : null} Charger plus ({fmtInt(total - list.length)} restants)
+          </button>
+        </li>
+      )}
+      <li className="hidden lg:block px-4 py-3 text-xs text-tx3">
+        Raccourcis : <Kbd>j</Kbd> <Kbd>k</Kbd> naviguer · <Kbd>r</Kbd> répondre · <Kbd>e</Kbd> archiver · <Kbd>u</Kbd> non lu
+      </li>
+    </ul>
+  )
+
   return (
-    <Page width="max-w-[1400px]">
-      <PageHeader
-        eyebrow="Échanges"
-        title="Inbox"
-        right={counts && (
-          <span className="font-mono text-sm text-tx3 tabular-nums">
-            {fmtInt(counts.unread)} non lu{counts.unread > 1 ? 's' : ''} · {fmtInt(counts.inbox)} reçu{counts.inbox > 1 ? 's' : ''}
-          </span>
-        )}
-      >
-        <ViewSwitch unread={summary.unread_nouveau} />
-      </PageHeader>
-
-      <div className="lg:grid lg:grid-cols-[minmax(320px,440px)_minmax(0,1fr)] lg:gap-5 lg:h-[calc(100vh-15rem)] lg:min-h-[600px]">
-        {/* ── Liste ── */}
-        <section aria-label="Emails" className="space-y-3 min-w-0 lg:flex lg:flex-col lg:min-h-0 lg:space-y-0 lg:gap-3">
-          <div className="seg flex w-full [&>button]:flex-1" role="group" aria-label="Dossier">
-            {FOLDERS.map(([v, label, key]) => (
-              <button key={v} type="button" aria-pressed={folder === v} onClick={() => update({ dossier: v, m: '', cat: v === 'envoyes' ? '' : category, nonlu: '' })}>
-                {label}
-                {folderCount(key) != null && <span className="ml-1.5 font-mono text-[11px] tabular-nums opacity-70">{fmtInt(folderCount(key))}</span>}
-              </button>
-            ))}
-          </div>
-
-          {folder !== 'envoyes' && (
-            <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap" role="group" aria-label="Catégorie">
-              <Chip active={!category} onClick={() => update({ cat: '', m: '' })} label="Tous" />
+    <InboxShell
+      switcher={<ViewSwitch unread={summary.unread_nouveau} />}
+      search={<SearchBar value={search} onChange={setSearch} label="Rechercher un email"
+        placeholder="Rechercher dans les emails : expéditeur, objet, mot…" />}
+      counts={counts && <>{fmtInt(counts.unread)} non lu{counts.unread > 1 ? 's' : ''} · {fmtInt(counts.inbox)} reçu{counts.inbox > 1 ? 's' : ''}</>}
+      listHeader={<>
+        <Tabs label="Dossier" value={folder}
+          onChange={v => update({ dossier: v, m: '', cat: v === 'envoyes' ? '' : category, nonlu: '' })}
+          items={FOLDERS.map(([v, label, key]) => ({ value: v, label, count: folderCount(key) != null ? fmtInt(folderCount(key)) : null }))} />
+        {(folder !== 'envoyes' || multi) && (
+          <Pills label="Filtres">
+            {folder === '' && (
+              <Pill active={unread} onClick={() => update({ nonlu: unread ? '' : '1', m: '' })}
+                count={counts?.unread != null ? fmtInt(counts.unread) : null}>Non lus</Pill>
+            )}
+            {folder !== 'envoyes' && <>
+              <Pill active={!category} onClick={() => update({ cat: '', m: '' })}>Tous</Pill>
               {Object.entries(MAIL_CATEGORIES).map(([c, meta]) => {
                 const n = counts?.categories?.[c]
                 return (
-                  <Chip key={c} active={category === c} onClick={() => update({ cat: c, m: '' })} label={meta.label}
-                    count={folder === '' ? n?.total : null} unread={folder === '' ? n?.unread : 0} />
+                  <Pill key={c} active={category === c} onClick={() => update({ cat: category === c ? '' : c, m: '' })}
+                    dot={folder === '' && n?.unread > 0} count={folder === '' && n?.total != null ? fmtInt(n.total) : null}>
+                    {meta.label}
+                  </Pill>
                 )
               })}
-            </div>
-          )}
-
-          <div className={`grid gap-2 ${multi ? 'grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,14rem)] lg:grid-cols-1' : ''}`}>
-            <input
-              type="search" className="input w-full" placeholder="Rechercher un expéditeur, un objet, un mot…"
-              value={search} onChange={e => setSearch(e.target.value)} aria-label="Rechercher un email"
-            />
-            <AccountSelect accounts={accounts} value={account} onChange={v => update({ boite: v, m: '' })} />
-          </div>
-          {folder === '' && (
-            <label className="flex items-center gap-2 text-sm text-tx2 w-fit cursor-pointer select-none min-h-[32px]">
-              <input type="checkbox" className="accent-blue w-4 h-4" checked={unread} onChange={e => update({ nonlu: e.target.checked ? '1' : '', m: '' })} />
-              Non lus seulement
-            </label>
-          )}
-
-          {error ? (
-            <Alert tone="error">
-              Impossible de charger les emails : {error}{' '}
-              <button type="button" className="font-bold underline underline-offset-2" onClick={load}>Réessayer</button>
-            </Alert>
-          ) : !list ? (
-            <div className="card py-14 flex items-center justify-center gap-2 text-sm text-tx3"><Spinner /> Chargement des emails…</div>
-          ) : list.length === 0 ? (
-            <Empty folder={folder} filtered={filtered} hasAccounts={accounts.length > 0}
-              onReset={() => { setSearch(''); update({ cat: '', nonlu: '', mq: '', boite: '' }) }} />
-          ) : (
-            <>
-              <ul className={`card divide-y divide-white/8 overflow-hidden lg:flex-1 lg:min-h-0 lg:overflow-y-auto transition-opacity ${loading ? 'opacity-60' : ''}`}>
-                {list.map(m => <Row key={keyOf(m)} m={m} multi={multi} active={keyOf(m) === selected} onOpen={() => select(m)} />)}
-                {total > list.length && (
-                  <li className="p-3">
-                    <button type="button" className="btn-ghost w-full" onClick={() => setLimit(l => l + PER_PAGE)} disabled={loading}>
-                      {loading ? <Spinner /> : null} Charger plus ({fmtInt(total - list.length)} restants)
-                    </button>
-                  </li>
-                )}
-              </ul>
-              <p className="hidden lg:block text-xs text-tx3 shrink-0">
-                Raccourcis : <Kbd>j</Kbd> <Kbd>k</Kbd> naviguer · <Kbd>r</Kbd> répondre · <Kbd>e</Kbd> archiver · <Kbd>u</Kbd> non lu
-              </p>
-            </>
-          )}
-        </section>
-
-        {/* ── Lecteur ── */}
-        {selected ? (
-          <MailReader key={selected} id={selected} multi={multi} onClose={() => select(null)} onChanged={load} onNext={() => move(1)} />
-        ) : (
-          <div className="hidden lg:flex card h-full items-center justify-center text-center px-8">
-            <div className="space-y-2 max-w-sm">
-              <p className="text-base font-bold text-white">Choisis un email</p>
-              <p className="text-sm text-tx2">
-                Tous les emails reçus sont ici, même ceux qui ne viennent pas d’un prospect : nouveaux contacts, réponses automatiques,
-                rejets et notifications.
-              </p>
-            </div>
-          </div>
+            </>}
+            {multi && <AccountSelect accounts={accounts} value={account} onChange={v => update({ boite: v, m: '' })} className="!h-8 !py-0 !text-xs !w-auto max-w-[14rem]" />}
+          </Pills>
         )}
-      </div>
-    </Page>
+      </>}
+      list={listBody}
+      open={Boolean(selected)}
+      reader={<MailReader key={selected} id={selected} multi={multi} onClose={() => select(null)} onChanged={load} onNext={() => move(1)} />}
+      placeholder={(
+        <div className="space-y-2 max-w-sm">
+          <MailIcon />
+          <p className="text-base font-bold text-white">Aucun email ouvert</p>
+          <p className="text-sm text-tx2">
+            Clique sur un email à gauche pour le lire ici. Tous les emails reçus sont dans la boîte, même ceux qui ne viennent pas
+            d’un prospect : nouveaux contacts, réponses automatiques, rejets et notifications.
+          </p>
+        </div>
+      )}
+    />
   )
 }
+
+const MailIcon = () => (
+  <svg className="mx-auto mb-2 text-tx3" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+  </svg>
+)
 
 const Kbd = ({ children }) => <kbd className="font-mono text-[11px] px-1.5 py-0.5 rounded border border-white/15 bg-white/5 text-tx2">{children}</kbd>
-
-function Chip({ active, onClick, label, count, unread }) {
-  return (
-    <button
-      type="button" aria-pressed={active} onClick={onClick}
-      className={`relative shrink-0 inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3 rounded-full border text-[13px] font-bold transition-colors
-        ${active ? 'bg-white border-white text-bg' : 'border-white/10 text-tx2 hover:text-white hover:border-white/25'}`}
-    >
-      {unread > 0 && <span className="w-2 h-2 rounded-full bg-blue" aria-hidden="true" />}
-      {label}
-      {count != null && <span className="font-mono text-xs font-medium tabular-nums opacity-70">{fmtInt(count)}</span>}
-      {unread > 0 && <span className="sr-only">, dont {unread} non lus</span>}
-    </button>
-  )
-}
 
 function Row({ m, multi, active, onOpen }) {
   const sent = m.type === 'sent'
@@ -220,30 +186,32 @@ function Row({ m, multi, active, onOpen }) {
     <li id={`mail-${m.id}`}>
       <button
         type="button" onClick={onOpen} aria-current={active ? 'true' : undefined}
-        className={`w-full text-left px-4 py-3 flex flex-col gap-1 transition-colors min-w-0
-          ${active ? 'bg-blue/12 shadow-[inset_3px_0_0_#2E44FF]' : 'hover:bg-white/[0.03]'}`}
+        className={`w-full text-left pl-3 pr-4 py-2.5 flex gap-3 transition-colors min-w-0
+          ${active ? 'bg-blue/15 shadow-[inset_3px_0_0_#2E44FF]' : unread ? 'bg-white/[0.035] hover:bg-white/[0.06]' : 'hover:bg-white/[0.04]'}`}
       >
-        <span className="flex items-center gap-2 min-w-0">
-          {unread && <span className="w-2 h-2 rounded-full bg-blue shrink-0" aria-label="Non lu" />}
-          <span className={`truncate text-[15px] ${unread ? 'font-extrabold text-white' : 'font-semibold text-tx'}`}>{who}</span>
-          <time className="ml-auto font-mono text-[11px] text-tx3 tabular-nums shrink-0" dateTime={m.at} title={fmtDate(m.at, true)}>
-            {timeAgo(m.at)}
-          </time>
+        <span className="relative mt-0.5"><Avatar name={sent ? m.to_email : who} size={34} />
+          {unread && <span className="absolute -left-1 -top-0.5 w-2.5 h-2.5 rounded-full bg-blue ring-2 ring-s1" aria-label="Non lu" />}
         </span>
-        <span className={`truncate text-[13px] ${unread ? 'font-bold text-white' : 'text-tx'}`}>{m.subject || '(sans objet)'}</span>
-        {m.preview && <span className="text-[13px] text-tx3 line-clamp-1 break-words">{m.preview}</span>}
-        <span className="flex flex-wrap items-center gap-1.5 mt-0.5 min-w-0">
-          {cat && <span className={`badge ${cat.cls}`}>{cat.one}</span>}
-          {st && <span className={`badge ${st.cls}`}>{st.label}</span>}
-          {m.prospect && <span className="badge bg-white/5 text-tx2 max-w-[12rem] truncate">{m.prospect.name}</span>}
-          {m.attachments > 0 && (
-            <span className="badge bg-white/5 text-tx3" title={`${m.attachments} pièce${m.attachments > 1 ? 's' : ''} jointe${m.attachments > 1 ? 's' : ''}`}>
-              <ClipIcon /> {m.attachments}
-            </span>
-          )}
-          {multi && m.boxes?.length > 0 && (
-            <span className="text-[11px] text-tx3 truncate min-w-0" title={m.boxes.join(', ')}>
-              {sent ? 'depuis' : 'sur'} {m.boxes.join(' · ')}
+        <span className="min-w-0 flex-1 flex flex-col gap-0.5">
+          <span className="flex items-baseline gap-2 min-w-0">
+            <span className={`truncate text-[14px] ${unread ? 'font-extrabold text-white' : 'font-semibold text-tx2'}`}>{who}</span>
+            {m.attachments > 0 && <span className="shrink-0 text-tx3" title={`${m.attachments} pièce${m.attachments > 1 ? 's' : ''} jointe${m.attachments > 1 ? 's' : ''}`}><ClipIcon /></span>}
+            <time className={`ml-auto shrink-0 text-[12px] tabular-nums ${unread ? 'text-white font-bold' : 'text-tx3'}`} dateTime={m.at} title={fmtDate(m.at, true)}>
+              {mailDate(m.at)}
+            </time>
+          </span>
+          <span className="truncate text-[13px]">
+            <span className={unread ? 'font-bold text-white' : 'text-tx'}>{m.subject || '(sans objet)'}</span>
+            {m.preview && <span className="text-tx3"> — {m.preview}</span>}
+          </span>
+          {(cat || st || m.prospect || (multi && m.boxes?.length > 0)) && (
+            <span className="flex items-center gap-1.5 min-w-0 mt-0.5 overflow-hidden">
+              {cat && <span className={`badge !text-[10px] !py-0 ${cat.cls}`}>{cat.one}</span>}
+              {st && <span className={`badge !text-[10px] !py-0 ${st.cls}`}>{st.label}</span>}
+              {m.prospect && <span className="badge !text-[10px] !py-0 bg-white/5 text-tx2 max-w-[10rem] truncate">{m.prospect.name}</span>}
+              {multi && m.boxes?.length > 0 && (
+                <span className="text-[11px] text-tx3 truncate min-w-0" title={m.boxes.join(', ')}>{sent ? 'depuis' : 'sur'} {m.boxes.join(' · ')}</span>
+              )}
             </span>
           )}
         </span>
@@ -255,7 +223,7 @@ function Row({ m, multi, active, onOpen }) {
 function Empty({ folder, filtered, hasAccounts, onReset }) {
   if (filtered) {
     return (
-      <div className="card py-12 px-5 text-center space-y-4">
+      <div className="card lg:bg-transparent lg:border-0 py-12 px-5 text-center space-y-4">
         <p className="text-sm text-tx2">Aucun email ne correspond à ces filtres.</p>
         <button type="button" className="btn-ghost" onClick={onReset}>Effacer les filtres</button>
       </div>
@@ -266,7 +234,7 @@ function Empty({ folder, filtered, hasAccounts, onReset }) {
     : hasAccounts ? 'Aucun email reçu pour l’instant. Le robot relève les boîtes toutes les quelques minutes ; au premier relevé, il reprend les 30 derniers jours.'
     : 'Aucune boîte mail n’est connectée : connecte-en une dans Réglages pour voir ses emails ici.'
   return (
-    <div className="card py-12 px-5 text-center space-y-4">
+    <div className="card lg:bg-transparent lg:border-0 py-12 px-5 text-center space-y-4">
       <p className="text-sm text-tx2 max-w-md mx-auto">{text}</p>
       {!hasAccounts && folder === '' && <Link to="/settings#mail" className="btn-blue">Connecter une boîte</Link>}
     </div>
