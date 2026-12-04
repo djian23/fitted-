@@ -1,4 +1,9 @@
-"""Exécute les recherches demandées depuis le dashboard."""
+"""Exécute les recherches demandées depuis le dashboard.
+
+Mots-clés (voir keywords.py) : chaque source classe les mots-clés du domaine par rendement (ceux saisis
+à la main d'abord), reprend chaque mot-clé à la page où le passage précédent s'était arrêté (utile pour
+les recherches récurrentes relancées chaque nuit), écarte les mauvais prospects avant les appels payants
+et écrit une ligne keyword_runs par mot-clé utilisé."""
 import json
 import logging
 
@@ -63,7 +68,24 @@ def run_brand_search(search: dict, hiker=None, client: httpx.Client | None = Non
     p = domain_preset(search["domaine"], search.get("keywords"))
     sources = search.get("sources") or ["registre"]
     share = max(5, -(-search["max_results"] // len(sources)))
+    own_client = client is None
     client = client or httpx.Client()
+    try:
+        totals, details, errors = _brand_sources(search, p, sources, share, hiker, client)
+    finally:
+        if own_client:
+            client.close()
+    if totals["found"]:
+        try:
+            enrich_brands(limit=min(200, totals["found"]), search_id=search["id"])
+            enrich_brand_instagram(limit=min(60, totals["found"]), search_id=search["id"], hiker=hiker)
+        except Exception:
+            logger.exception("Enrichissement après recherche en échec")
+        score_all()
+    _finish(search["id"], totals, details, " · ".join(errors) or None)
+
+
+def _brand_sources(search: dict, p: dict, sources: list, share: int, hiker, client: httpx.Client):
     totals, details, errors = {"checked": 0, "found": 0, "new": 0}, {}, []
     for source in sources:
         try:
@@ -87,14 +109,7 @@ def run_brand_search(search: dict, hiker=None, client: httpx.Client | None = Non
         for k in totals:
             totals[k] += s.get(k, 0)
         _progress(search["id"])(**totals)
-    if totals["found"]:
-        try:
-            enrich_brands(limit=min(200, totals["found"]), search_id=search["id"])
-            enrich_brand_instagram(limit=min(60, totals["found"]), search_id=search["id"], hiker=hiker)
-        except Exception:
-            logger.exception("Enrichissement après recherche en échec")
-        score_all()
-    _finish(search["id"], totals, details, " · ".join(errors) or None)
+    return totals, details, errors
 
 
 def run_pending() -> int:
