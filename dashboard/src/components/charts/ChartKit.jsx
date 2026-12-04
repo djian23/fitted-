@@ -28,7 +28,7 @@ export const gridProps = { vertical: false, stroke: C.grid }
 export const cursorProps = { fill: 'rgba(255,255,255,0.04)' }
 
 /** Infobulle sombre : le chiffre d'abord, le nom de la série ensuite. */
-export function ChartTooltip({ active, payload, label, hideZero = false, totalLabel }) {
+export function ChartTooltip({ active, payload, label, hideZero = false, totalLabel, format }) {
   if (!active || !payload?.length) return null
   const row = payload[0].payload || {}
   const rows = hideZero ? payload.filter(p => p.value) : payload
@@ -46,7 +46,7 @@ export function ChartTooltip({ active, payload, label, hideZero = false, totalLa
           <li key={p.dataKey} className="flex items-center gap-2 text-xs text-tx2">
             <span className="w-2 h-2 rounded-[2px] shrink-0" style={{ background: p.color }} />
             <span className="flex-1">{p.name}</span>
-            <b className="font-mono text-sm text-white tabular-nums pl-3">{p.value}</b>
+            <b className="font-mono text-sm text-white tabular-nums pl-3">{format ? format(p.value) : p.value}</b>
           </li>
         ))}
       </ul>

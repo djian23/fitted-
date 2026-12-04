@@ -15,6 +15,7 @@ export const contractsApi = {
   saveIdentity:    (data) => put('/api/contracts/identity', data),
 
   summary:  () => req('/api/contracts/summary'),
+  realised: (year) => req(`/api/contracts/realises?${qs({ year })}`),
   list:     (params) => req(`/api/contracts?${qs(params)}`),
   get:      (id) => req(`/api/contracts/${id}`),
   create:   (data) => post('/api/contracts', data),

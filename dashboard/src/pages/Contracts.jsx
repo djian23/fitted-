@@ -4,8 +4,10 @@ import { api } from '../api'
 import { Alert, Modal, Notice, Page, PageHeader, Seg, Spinner, timeAgo, useDebounced, useOnChanged } from '../components/ui'
 import ContractView from '../components/contracts/ContractView'
 import Templates from '../components/contracts/Templates'
+import Realised from '../components/contracts/Realised'
 import { ContractBadge, KIND, LegalNote, Progress } from '../components/contracts/shared'
 import { contractsApi } from '../lib/contracts-api'
+import { useProspect } from '../components/prospect-context'
 
 const FILTERS = [
   ['', 'Tous', null], ['sent', 'En attente', ['sent']], ['draft', 'Brouillons', ['draft']], ['signed', 'Signés', ['signed']],
@@ -16,7 +18,7 @@ const FILTERS = [
 export default function Contracts() {
   const [params, setParams] = useSearchParams()
   const id = params.get('id')
-  const tab = params.get('tab') === 'modeles' ? 'modeles' : 'contrats'
+  const tab = ['modeles', 'realises'].includes(params.get('tab')) ? params.get('tab') : 'contrats'
   const prefill = params.get('new') ? {
     brand_id: params.get('brand_id'), creator_id: params.get('creator_id'), match_id: params.get('match_id'),
   } : null
@@ -34,9 +36,11 @@ export default function Contracts() {
             right={<button type="button" className="btn-blue min-h-[44px] sm:min-h-0" onClick={() => go({ new: '1' })}>Nouveau contrat</button>}>
             <p className="text-sm text-tx2 mt-1 max-w-2xl">Génère un contrat depuis un modèle, envoie-le pour signature en ligne et suis qui a signé.</p>
           </PageHeader>
-          <Seg value={tab} onChange={(v) => go(v === 'modeles' ? { tab: 'modeles' } : {})} label="Vue"
-            options={[['contrats', 'Contrats'], ['modeles', 'Modèles']]} />
-          {tab === 'modeles' ? <Templates /> : <ContractList onOpen={(cid) => go({ id: cid })} />}
+          <Seg value={tab} onChange={(v) => go(v === 'contrats' ? {} : { tab: v })} label="Vue"
+            options={[['contrats', 'En cours'], ['realises', 'Réalisés'], ['modeles', 'Modèles']]} />
+          {tab === 'modeles' ? <Templates />
+            : tab === 'realises' ? <Realised onOpen={(cid) => go({ id: cid })} />
+            : <ContractList onOpen={(cid) => go({ id: cid })} />}
           <LegalNote />
         </>
       )}
@@ -47,6 +51,7 @@ export default function Contracts() {
 
 /* ───────── Liste ───────── */
 function ContractList({ onOpen }) {
+  const { open: openProspect } = useProspect()
   const [filter, setFilter] = useState('')
   const [q, setQ]           = useState('')
   const search = useDebounced(q)
@@ -95,11 +100,20 @@ function ContractList({ onOpen }) {
       {rows && rows.length > 0 && (
         <ul className="space-y-2.5">
           {rows.map(c => (
-            <li key={c.id}>
-              <button type="button" onClick={() => onOpen(c.id)}
-                className="card w-full text-left p-4 sm:px-5 hover:border-white/25 transition-colors flex flex-col md:flex-row md:items-center gap-3 md:gap-5">
+            <li key={c.id}
+              className="card relative w-full p-4 sm:px-5 hover:border-white/25 transition-colors flex flex-col md:flex-row md:items-center gap-3 md:gap-5">
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="font-bold text-white leading-snug break-words">{c.titre}</p>
+                  {/* tout le bloc ouvre le contrat ; les noms, posés au-dessus, ouvrent la fiche */}
+                  <button type="button" onClick={() => onOpen(c.id)}
+                    className="block text-left font-bold text-white leading-snug break-words after:absolute after:inset-0 after:rounded-[inherit] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-blue">
+                    {c.titre}
+                  </button>
+                  {(c.brand_nom || c.creator_handle) && (
+                    <p className="relative z-10 flex flex-wrap gap-x-3 gap-y-1 text-sm w-fit max-w-full">
+                      {c.brand_nom && <button type="button" className="link font-semibold text-left break-words" onClick={() => openProspect('brand', c.brand_id)}>{c.brand_nom}</button>}
+                      {c.creator_handle && <button type="button" className="link font-semibold text-left break-words" onClick={() => openProspect('creator', c.creator_id)}>@{c.creator_handle}</button>}
+                    </p>
+                  )}
                   <p className="text-xs text-tx3 flex flex-wrap gap-x-2 gap-y-1">
                     <span>{KIND[c.kind] || c.kind}</span>
                     <span>·</span>
@@ -111,7 +125,6 @@ function ContractList({ onOpen }) {
                   {c.status !== 'draft' && <Progress signed={c.signers_signed} total={c.signers_total} />}
                   <ContractBadge status={c.status} />
                 </div>
-              </button>
             </li>
           ))}
         </ul>

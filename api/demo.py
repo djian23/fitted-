@@ -447,6 +447,8 @@ def seed(cur):
     for j, (job, st) in enumerate([("score_all", "done"), ("enrich_websites", "done"), ("analyse_ia", "done")]):
         ins("job_requests", dict(job=job, status=st, requested_at=ago(0, j + 1), started_at=ago(0, j + 1), finished_at=ago(0, j + 1)))
     _seed_contracts(cur, brands, creators, ago)
+    import demo_history                      # un an d'historique pour les vues par mois et par année
+    demo_history.seed_history(cur, now)
     rng.random()
 
 

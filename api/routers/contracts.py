@@ -184,6 +184,56 @@ LEFT JOIN creators cr ON cr.id = c.creator_id
 """
 
 
+# Montant d'un contrat signé : la variable « montant » (ou le budget de campagne), sinon le montant estimé de la marque.
+AMOUNT_SQL = """COALESCE(
+    NULLIF(replace(regexp_replace(COALESCE(c.variables->>'montant', c.variables->>'campagne.budget', ''), '[^0-9,]', '', 'g'), ',', '.'), '')::numeric,
+    b.montant_estime)"""
+COMMISSION_SQL = """COALESCE(
+    NULLIF(replace(regexp_replace(COALESCE(c.variables->>'commission', ''), '[^0-9,]', '', 'g'), ',', '.'), '')::numeric,
+    b.commission_pct, 0)"""
+
+
+@router.get("/realises")
+def realised(year: Optional[int] = Query(None, ge=2000, le=2100)):
+    """Contrats signés : liste, totaux (montant, commission Fitted, délai de signature) et répartition par mois."""
+    cond, params = ["c.status = 'signed'"], []
+    if year:
+        cond.append("EXTRACT(YEAR FROM c.signed_at AT TIME ZONE 'Europe/Paris') = %s"); params.append(year)
+    where = " AND ".join(cond)
+    rows = fetchall(f"""
+        SELECT c.id, c.titre, c.kind, c.signed_at, c.sent_at, c.brand_id, c.creator_id,
+               b.nom AS brand_nom, b.domaine AS brand_domaine, cr.instagram_handle AS creator_handle,
+               {AMOUNT_SQL} AS montant, {COMMISSION_SQL} AS commission_pct,
+               ROUND(EXTRACT(EPOCH FROM (c.signed_at - c.sent_at)) / 86400.0, 1) AS jours_pour_signer
+        FROM contracts c LEFT JOIN brands b ON b.id = c.brand_id LEFT JOIN creators cr ON cr.id = c.creator_id
+        WHERE {where} ORDER BY c.signed_at DESC LIMIT 500""", params)
+    for r in rows:
+        m, pct = r["montant"], r["commission_pct"]
+        r["montant"] = float(m) if m is not None else None
+        r["commission_pct"] = float(pct) if pct is not None else None
+        r["commission"] = round(float(m) * float(pct) / 100, 2) if m is not None and pct else None
+        r["jours_pour_signer"] = float(r["jours_pour_signer"]) if r["jours_pour_signer"] is not None else None
+    delays = [r["jours_pour_signer"] for r in rows if r["jours_pour_signer"] is not None]
+    monthly = fetchall(f"""
+        SELECT EXTRACT(YEAR FROM c.signed_at AT TIME ZONE 'Europe/Paris')::int AS annee,
+               EXTRACT(MONTH FROM c.signed_at AT TIME ZONE 'Europe/Paris')::int AS mois,
+               COUNT(*) AS n, COALESCE(SUM({AMOUNT_SQL}), 0) AS montant,
+               COALESCE(SUM({AMOUNT_SQL} * {COMMISSION_SQL} / 100), 0) AS commission
+        FROM contracts c LEFT JOIN brands b ON b.id = c.brand_id
+        WHERE {where} GROUP BY 1, 2 ORDER BY 1, 2""", params)
+    years = [r["y"] for r in fetchall("SELECT DISTINCT EXTRACT(YEAR FROM signed_at AT TIME ZONE 'Europe/Paris')::int AS y "
+                                      "FROM contracts WHERE status = 'signed' AND signed_at IS NOT NULL ORDER BY 1 DESC")]
+    return {
+        "data": rows, "years": years,
+        "monthly": [{**m, "montant": round(float(m["montant"])), "commission": round(float(m["commission"]))} for m in monthly],
+        "totals": {"count": len(rows), "montant": round(sum(r["montant"] or 0 for r in rows)),
+                   "commission": round(sum(r["commission"] or 0 for r in rows)),
+                   "avg_days": round(sum(delays) / len(delays), 1) if delays else None,
+                   "brands": len({r["brand_id"] for r in rows if r["brand_id"]}),
+                   "creators": len({r["creator_id"] for r in rows if r["creator_id"]})},
+    }
+
+
 @router.get("")
 def list_contracts(status: Optional[str] = Query(None), q: Optional[str] = Query(None, max_length=100),
                    brand_id: Optional[UUID] = Query(None), creator_id: Optional[UUID] = Query(None),

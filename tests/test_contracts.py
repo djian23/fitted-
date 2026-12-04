@@ -325,7 +325,8 @@ def test_demo_mode(c, pub):
     D = {"x-demo": "1"}
     c.post("/api/demo/reset", headers=D)
     rows = c.get("/api/contracts", headers=D).json()["data"]
-    assert sorted(r["status"] for r in rows) == ["draft", "sent", "signed"]
+    statuses = [r["status"] for r in rows]                                        # + l'historique signé sur un an
+    assert statuses.count("draft") == 1 and statuses.count("sent") == 1 and statuses.count("signed") >= 13
     pending = next(r for r in rows if r["status"] == "sent")
     assert (pending["signers_signed"], pending["signers_total"]) == (1, 2)
     draft = next(r for r in rows if r["status"] == "draft")
