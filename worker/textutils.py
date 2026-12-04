@@ -162,6 +162,81 @@ def socials(text: str) -> dict:
     return out
 
 
+# ── Téléphones et WhatsApp ────────────────────────────────────────────────────
+# Rien n'est vérifié auprès de WhatsApp (contraire à ses conditions) : on ne garde que les numéros que la marque
+# ou le créateur a PUBLIÉS comme WhatsApp (lien wa.me, bouton, mention « WhatsApp » à côté du numéro).
+# Un mobile français (06 / 07) est seulement signalé « mobile » : WhatsApp possible, jamais certain.
+# Copie côté dashboard : dashboard/src/lib/whatsapp.js (toE164, isFrMobile).
+
+def phone_e164(raw) -> str | None:
+    """« 06 12 34 56 78 », « +33 (0)6… », « 0033 6… », « 33612345678 » → « +33612345678 ». None si illisible."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = re.sub(r"\(0\)", "", s)
+    plus = s.startswith("+") or s.startswith("%2B")
+    digits = re.sub(r"\D", "", s[3:] if s.startswith("%2B") else s)
+    if not plus and digits.startswith("00"):
+        digits, plus = digits[2:], True
+    if not plus:
+        if len(digits) == 10 and digits.startswith("0"):
+            digits = "33" + digits[1:]                       # numéro français écrit à la française
+        elif not (len(digits) == 11 and digits.startswith("33")):
+            if len(digits) < 10:
+                return None
+    if digits.startswith("330") and len(digits) == 12:       # +33 0 6… (zéro en trop)
+        digits = "33" + digits[3:]
+    if not 8 <= len(digits) <= 15 or digits.startswith("0"):
+        return None
+    if digits.startswith("33") and len(digits) != 11:
+        return None
+    return "+" + digits
+
+
+def is_fr_mobile(number) -> bool:
+    """Mobile français (06 / 07) : WhatsApp possible, mais rien ne le garantit."""
+    return bool(re.fullmatch(r"\+33[67]\d{8}", phone_e164(number) or ""))
+
+
+WA_LINK_RE = re.compile(
+    r"(?:wa\.me/|api\.whatsapp\.com/send/?\?(?:[^\"'\s<>]*?&(?:amp;)?)?phone=|whatsapp://send/?\?(?:[^\"'\s<>]*?&(?:amp;)?)?phone=)"
+    r"((?:\+|%2B)?\d[\d\s.\-]{6,18}\d)", re.I)
+_TAGS = re.compile(r"<[^>]+>")
+_PHONE_TXT = r"((?:\+|00)?\d[\d .\-()]{7,18}\d)"
+# « WhatsApp : 06… », « WhatsApp au 06… », « 06… (WhatsApp) », « 06… sur WhatsApp » ; jamais « WhatsApp ou tél. : 01… »
+WA_NEAR_RE = re.compile(r"whats\s?app[\s:\-–—=/(),.]{0,6}(?:(?:au numéro|au|sur le|n°)\s*)?[\s:]{0,3}" + _PHONE_TXT
+                        + r"|" + _PHONE_TXT + r"[\s\-–—(/,]{0,4}(?:(?:aussi|également|via|sur|par)\s+)?whats\s?app", re.I)
+
+
+def find_whatsapp(text: str) -> str | None:
+    """Premier numéro publié comme WhatsApp (lien wa.me / api.whatsapp.com / whatsapp://, ou « WhatsApp : 06… »)."""
+    text = text or ""
+    for m in WA_LINK_RE.finditer(text):
+        n = phone_e164(m.group(1).replace("%2B", "+").replace("%2b", "+"))
+        if n:
+            return n
+    plain = htmllib.unescape(_TAGS.sub(" ", text)) if "<" in text else text
+    for m in WA_NEAR_RE.finditer(plain):
+        n = phone_e164(m.group(1) or m.group(2))
+        if n:
+            return n
+    return None
+
+
+def wa_link(number: str, text: str = "") -> str | None:
+    """Lien qui ouvre WhatsApp avec le message prérempli : https://wa.me/33612345678?text=…
+    Encodage identique à encodeURIComponent (copie : dashboard/src/lib/whatsapp.js, waLink)."""
+    from urllib.parse import quote
+    n = phone_e164(number)
+    if not n:
+        return None
+    return f"https://wa.me/{n[1:]}" + (f"?text={quote(text, safe=chr(39) + '!()*-._~')}" if text else "")
+
+
+PINTEREST_RE = re.compile(r"https?://(?:[a-z]{2}\.|www\.)?pinterest\.(?:fr|com|ca|co\.uk|de|es|it)/(?!pin/|ideas/|search/|_/|static/|business/)([a-zA-Z0-9_]{3,30})/?(?=[\"'\s<>?#]|$)", re.I)
+LINKEDIN_ANY_RE = re.compile(r"https?://(?:[a-z]{2,3}\.)?linkedin\.com/(?:company|school|showcase)/[a-zA-Z0-9_\-%.]+", re.I)
+
+
 def render(template: str, variables: dict) -> str:
     """Remplace {prenom}, {marque}… ; une variable vide ne laisse pas de trou."""
     out = template or ""
