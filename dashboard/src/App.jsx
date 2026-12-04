@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { Routes, Route } from 'react-router-dom'
 import { api, auth } from './api'
 import Sidebar from './components/Sidebar'
 import Dashboard from './pages/Dashboard'
@@ -21,21 +21,19 @@ export default function App() {
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   return (
-    <BrowserRouter>
-      <div className="flex min-h-screen bg-bg">
-        <Sidebar />
-        <main className="flex-1 overflow-y-auto">
-          <Routes>
-            <Route path="/"          element={<Dashboard />} />
-            <Route path="/brands"    element={<Brands />} />
-            <Route path="/creators"  element={<Creators />} />
-            <Route path="/inbox"     element={<Inbox />} />
-            <Route path="/sequences" element={<Sequences />} />
-            <Route path="/jobs"      element={<Jobs />} />
-          </Routes>
-        </main>
-      </div>
-    </BrowserRouter>
+    <div className="flex min-h-screen bg-bg">
+      <Sidebar />
+      <main className="flex-1 overflow-y-auto">
+        <Routes>
+          <Route path="/"          element={<Dashboard />} />
+          <Route path="/brands"    element={<Brands />} />
+          <Route path="/creators"  element={<Creators />} />
+          <Route path="/inbox"     element={<Inbox />} />
+          <Route path="/sequences" element={<Sequences />} />
+          <Route path="/jobs"      element={<Jobs />} />
+        </Routes>
+      </main>
+    </div>
   )
 }
 
