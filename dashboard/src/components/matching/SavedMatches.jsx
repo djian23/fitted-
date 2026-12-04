@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, notifyChanged } from '../../api'
 import { Alert, Notice, Spinner, timeAgo, fmtDate } from '../ui'
 import PitchBlock from './PitchBlock'
@@ -85,6 +86,9 @@ function MatchCard({ match }) {
       {busy === 'delete' ? 'Suppression…' : 'Supprimer'}
     </button>
   )
+  const contractLink = (
+    <Link to={`/contracts?new=1&match_id=${match.id}`} className="btn-ghost btn-sm min-h-[40px] sm:min-h-[34px]">Générer un contrat</Link>
+  )
 
   return (
     <article className={`card p-4 sm:p-5 space-y-4 ${busy === 'delete' ? 'opacity-50' : ''}`}>
@@ -100,7 +104,7 @@ function MatchCard({ match }) {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <StageBadge status={status} />
         <span className="font-mono text-xs text-tx3">Enregistré le {fmtDate(match.created_at)} · modifié {timeAgo(match.updated_at)}</span>
-        <span className="hidden sm:block ml-auto">{deleteButton}</span>
+        <span className="hidden sm:flex ml-auto gap-2">{contractLink}{deleteButton}</span>
       </div>
 
       <Reasons items={match.reasons} />
@@ -127,7 +131,7 @@ function MatchCard({ match }) {
       {error && <Alert tone="error">{error}</Alert>}
 
       <PitchBlock brand={match.brand} creator={match.creator} pitch={match.pitch} />
-      <div className="sm:hidden flex justify-end">{deleteButton}</div>
+      <div className="sm:hidden flex justify-end gap-2">{contractLink}{deleteButton}</div>
     </article>
   )
 }

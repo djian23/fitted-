@@ -340,8 +340,14 @@ class SmtpMailer:
                     seen.add(key)
             box.logout()
         except imaplib.IMAP4.error as e:
+            if out:                              # coupure en cours de lecture : on rend ce qui est déjà marqué « vu »
+                logger.warning(f"Lecture IMAP interrompue après {len(out)} message(s) : {e}")
+                return out
             raise AuthError(f"Lecture de la boîte refusée (IMAP {host}) : {e}") from e
         except OSError as e:
+            if out:
+                logger.warning(f"Lecture IMAP interrompue après {len(out)} message(s) : {e}")
+                return out
             raise TransientError(f"Lecture de la boîte impossible (IMAP {host}) : {e}") from e
         return out
 
@@ -437,33 +443,53 @@ class GoogleMailer:
             pass
         return {"external_id": external_id, "thread_ref": sent.get("threadId")}
 
-    def fetch_inbound(self, days: int = 3, seen: set | None = None, max_messages: int = 500) -> list[dict]:
+    def fetch_inbound(self, days: int = 3, seen: set | None = None, max_messages: int = 500,
+                      max_raw: int = 80) -> list[dict]:
         """Messages reçus ces derniers jours, y compris archivés ou rangés par un filtre (pas seulement
         la boîte de réception), avec pagination. Chaque message porte une clé « key » : l'appelant la retire
-        de `seen` s'il n'a pas pu le traiter, pour le relire au passage suivant."""
-        out, token, listed = [], None, 0
-        while listed < max_messages:
-            params = {"q": f"newer_than:{days}d -from:me -in:chats -in:drafts", "maxResults": 100}
-            if token:
-                params["pageToken"] = token
-            listing = self._call("GET", "/messages", params=params)
-            for m in listing.get("messages", []):
-                listed += 1
-                key = f"gmail:{m['id']}"
-                if seen is not None and key in seen:
-                    continue
-                try:
-                    full = self._call("GET", f"/messages/{m['id']}", params={"format": "raw"})
-                except TransientError as e:
-                    logger.warning(f"Message {m['id']} illisible pour l'instant : {e}")
-                    continue
-                out.append({**parse_raw(base64.urlsafe_b64decode(full["raw"] + "=="), thread_ref=full.get("threadId")),
-                            "key": key})
-                if seen is not None:
-                    seen.add(key)
-            token = listing.get("nextPageToken")
-            if not token:
-                break
+        de `seen` s'il n'a pas pu le traiter, pour le relire au passage suivant.
+
+        Une lecture complète coûte 60 unités de quota Gmail : au plus `max_raw` par passage (le reste sera lu
+        au passage suivant). Si Gmail coupe en cours de route (quota, panne), on rend ce qui a déjà été lu au
+        lieu de tout perdre : ces messages sont déjà dans `seen` et ne seraient sinon jamais traités."""
+        out, token, listed, fetched = [], None, 0, 0
+        try:
+            while listed < max_messages and fetched < max_raw:
+                params = {"q": f"newer_than:{days}d -from:me -in:chats -in:drafts", "maxResults": 100}
+                if token:
+                    params["pageToken"] = token
+                listing = self._call("GET", "/messages", params=params)
+                for m in listing.get("messages", []):
+                    listed += 1
+                    key = f"gmail:{m['id']}"
+                    if seen is not None and key in seen:
+                        continue
+                    if fetched >= max_raw:
+                        break
+                    fetched += 1
+                    try:
+                        full = self._call("GET", f"/messages/{m['id']}", params={"format": "raw"})
+                    except TransientError as e:
+                        logger.warning(f"Message {m['id']} illisible pour l'instant : {e}")
+                        continue
+                    except (QuotaError, AuthError):
+                        raise
+                    except MailError as e:           # supprimé entre-temps (404)… : on ne bute pas dessus à chaque passage
+                        logger.warning(f"Message {m['id']} ignoré : {e}")
+                        if seen is not None:
+                            seen.add(key)
+                        continue
+                    out.append({**parse_raw(base64.urlsafe_b64decode(full["raw"] + "=="),
+                                            thread_ref=full.get("threadId")), "key": key})
+                    if seen is not None:
+                        seen.add(key)
+                token = listing.get("nextPageToken")
+                if not token:
+                    break
+        except MailError as e:
+            if not out:
+                raise
+            logger.warning(f"Lecture de la boîte interrompue, {len(out)} message(s) déjà lu(s) traités : {e}")
         return out
 
 

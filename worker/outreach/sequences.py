@@ -232,6 +232,7 @@ def auto_enroll() -> int:
 # ── Envois ────────────────────────────────────────────────────────────────────
 # Imports propres à l'envoi, regroupés ici pour ne pas toucher à l'en-tête du fichier.
 import re  # noqa: E402,F811
+import threading  # noqa: E402
 from database import prospect_suppression, suppress_prospect  # noqa: E402
 from outreach import instagram_dm as igdm  # noqa: E402
 from outreach.mailer import (AuthError, BlockedError, QuotaError, RecipientError,  # noqa: E402
@@ -328,6 +329,18 @@ def send_step_email(mailer, cfg: dict, ps: dict, kind: str, p: dict, step: dict,
                   "sent_at": datetime.now(timezone.utc)})
 
 
+def _claim(ps: dict) -> bool:
+    """Réserve la ligne juste avant l'envoi : si un autre passage (job manuel + cron, ou deux workers pendant un
+    déploiement) l'a déjà prise, on ne l'envoie pas une seconde fois. La réservation expire au bout de 10 min."""
+    return bool(execute("UPDATE prospect_sequences SET next_send_at = NOW() + interval '10 minutes' "
+                        "WHERE id = %s AND status = 'active' AND next_send_at <= NOW() RETURNING id", [ps["id"]]))
+
+
+def _release(ps: dict):
+    """La boîte est en pause (quota, accès) : la fiche repart dès la fin de la pause, sans attendre la réservation."""
+    execute("UPDATE prospect_sequences SET next_send_at = NOW() WHERE id = %s AND status = 'active'", [ps["id"]])
+
+
 def pending(canal: str, limit: int) -> list[dict]:
     return fetchall(
         """SELECT ps.*, row_to_json(s) AS seq, row_to_json(b) AS brand, row_to_json(c) AS creator
@@ -340,7 +353,7 @@ def pending(canal: str, limit: int) -> list[dict]:
 
 def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
     """Un passage d'envoi. Chaque erreur est triée : seul un problème du destinataire pénalise le prospect."""
-    sent, refused, own = 0, 0, mailer is None
+    sent, refused, unexpected, own = 0, 0, 0, mailer is None
     rows = pending("email", room + 10)           # quelques lignes de plus : une fiche écartée ne consomme pas d'envoi
     try:
         for i, ps in enumerate(rows):
@@ -351,6 +364,8 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
             if not p or p["status"] in CLOSED or idx >= len(steps):
                 execute("UPDATE prospect_sequences SET status = %s WHERE id = %s",
                         ["completed" if idx >= len(steps) else "stopped", ps["id"]])
+                continue
+            if not _claim(ps):                           # déjà pris par un autre passage
                 continue
             try:
                 mailer = mailer or get_mailer(cfg)
@@ -373,12 +388,15 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
                     break
                 continue
             except QuotaError as e:
+                _release(ps)
                 set_mail_health("quota", str(e), minutes=e.minutes)
                 break
             except AuthError as e:
+                _release(ps)
                 set_mail_health("auth", str(e), minutes=10)
                 break
             except BlockedError as e:
+                _release(ps)
                 set_mail_health("blocked", f"{e}. Envois suspendus 24 h : vérifie SPF, DKIM et DMARC.", minutes=24 * 60)
                 break
             except TransientError as e:
@@ -392,7 +410,14 @@ def _send_emails(cfg: dict, room: int, mailer, pause) -> int:
                 _postpone(ps, str(e), 30)
                 logger.error(f"Envoi interrompu : {e}")
                 break
-            refused = 0
+            except Exception as e:                       # ex. adresse non ASCII ou retour à la ligne dans le nom :
+                logger.exception(f"Envoi séquence {ps['id']} en échec")   # compose() lève, la fiche ne doit pas bloquer la file
+                _fail(ps, f"Erreur inattendue : {e}")
+                unexpected += 1
+                if unexpected >= 3:                      # trois d'affilée : bug de notre côté, on n'use pas toute la file
+                    break
+                continue
+            refused = unexpected = 0
             sent += 1
             set_mail_health("ok")
             _advance(ps, steps, idx)
@@ -445,6 +470,8 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
         if why:
             _stop("creator", ps, p, why)
             continue
+        if not _claim(ps):                       # déjà pris par un autre passage : pas de double DM
+            continue
         text = render(steps[idx].get("body", ""), variables("creator", p))
         try:
             if idx > 0 and dm_reply_checker and _dm_replied(ps, p, dm_reply_checker):
@@ -470,8 +497,21 @@ def _send_dms(room: int, dm_sender, dm_reply_checker) -> int:
     return sent
 
 
+_sending = threading.Lock()     # le job manuel « Envois et relances » et le cron ne tournent jamais en même temps
+
+
 def process_sequences(max_emails: int = 6, max_dms: int = 2, pause=(20, 45), mailer=None, cfg=None, dm_sender=None,
                       dm_reply_checker=None) -> dict:
+    if not _sending.acquire(blocking=False):
+        logger.info("Envois déjà en cours dans ce worker : passage ignoré")
+        return {"email": 0, "instagram_dm": 0}
+    try:
+        return _process_sequences(max_emails, max_dms, pause, mailer, cfg, dm_sender, dm_reply_checker)
+    finally:
+        _sending.release()
+
+
+def _process_sequences(max_emails, max_dms, pause, mailer, cfg, dm_sender, dm_reply_checker) -> dict:
     sent = {"email": 0, "instagram_dm": 0}
     cfg = cfg or load_config()
 
@@ -557,6 +597,11 @@ def send_queued(mailer=None, cfg=None) -> int:
                 execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s", [str(e)[:300], m["id"]])
                 if isinstance(e, RecipientError) and e.permanent:
                     suppress_prospect(kind, {}, "rebond", emails=[m["to_email"]], whole=False)
+                log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
+            except Exception as e:                                  # adresse mal formée, etc. : sans ça, ce message
+                logger.exception(f"Email en file {m['id']} en échec")  # resterait en tête de file et bloquerait les autres
+                execute("UPDATE messages SET status = 'failed', error = %s WHERE id = %s",
+                        [f"Erreur inattendue : {e}"[:300], m["id"]])
                 log_activity(kind, m[col], "system", f"Email non envoyé : {e}")
     finally:
         if own and mailer is not None and hasattr(mailer, "close"):

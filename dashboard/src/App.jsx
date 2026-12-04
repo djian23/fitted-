@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api, auth, demo, notifyChanged } from './api'
 import Logo from './components/Logo'
 import Sidebar from './components/Sidebar'
@@ -13,6 +13,8 @@ import Inbox from './pages/Inbox'
 import Tasks from './pages/Tasks'
 import Sequences from './pages/Sequences'
 import Settings from './pages/Settings'
+import Contracts from './pages/Contracts'
+import Sign from './pages/Sign'
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.get()))
@@ -23,7 +25,10 @@ export default function App() {
     window.addEventListener('fitted:logout', onLogout)
     return () => window.removeEventListener('fitted:logout', onLogout)
   }, [])
+  const { pathname } = useLocation()
 
+  // Page publique de signature : s'affiche sans être connecté au CRM
+  if (pathname.startsWith('/signer/')) return <Routes><Route path="/signer/:token" element={<Sign />} /></Routes>
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   return (
@@ -55,6 +60,7 @@ export default function App() {
             <Route path="/tasks"     element={<Tasks />} />
             <Route path="/sequences" element={<Sequences />} />
             <Route path="/settings"  element={<Settings />} />
+            <Route path="/contracts" element={<Contracts />} />
             <Route path="/brands"    element={<Navigate to="/prospects?type=brand" replace />} />
             <Route path="/creators"  element={<Navigate to="/prospects?type=creator" replace />} />
             <Route path="/jobs"      element={<Navigate to="/settings" replace />} />

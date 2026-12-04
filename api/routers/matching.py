@@ -196,20 +196,22 @@ def pitch(brand: dict, creator: dict) -> dict:
     lines_b += ["", "Souhaitez-vous que je vous envoie son profil détaillé et ses tarifs ?"]
 
     lines_c = [f"Salut{' ' + c_prenom if c_prenom else ''},", "",
-               f"J'ai une marque {dom} qui pourrait te plaire : {brand['nom']}"
+               f"Je pense à une marque {dom} qui pourrait te plaire : {brand['nom']}"
                + (f" ({brand['ville']})" if brand.get("ville") else "")
                + (f", site : {brand['domaine']}" if brand.get("domaine") else "")
                + (f", Instagram : @{brand['instagram_handle']}" if brand.get("instagram_handle") else "") + "."]
     if deja_cite:
         lines_c.append("Tu as déjà parlé de cette marque : ce serait une suite naturelle.")
     if brand.get("a_pub_meta"):
-        lines_c.append("La marque investit déjà en publicité sur Instagram, donc il y a un vrai budget derrière.")
+        # pas de « vrai budget » : on ne promet pas une rémunération que la fiche ne prouve pas
+        lines_c.append("La marque investit déjà en publicité sur Instagram : elle sait ce qu'un bon contenu peut lui apporter.")
     if brand.get("est_ecommerce"):
         lines_c.append("Elle vend en ligne : une collaboration avec code promo ou lien suivi est facile à mettre en place.")
-    lines_c.append(f"Le format qui marche bien dans ce domaine : {fmt}.")
+    lines_c.append(f"Le format que je te proposerais : {fmt}.")
     if encadre:
         lines_c.append("Le secteur est encadré : pas de promesse de résultat, et le contenu est relu avant publication.")
-    lines_c += ["", "Ça te dit que je te mette en relation avec la marque ?"]
+    # la marque n'a peut-être pas encore validé : on propose de présenter le profil, sans promettre la collaboration
+    lines_c += ["", "Ça te dit que je présente ton profil à la marque ?"]
     return {
         "brand": {"subject": f"Un profil {dom} pour {brand['nom']}", "body": "\n".join(lines_b)},
         "creator": {"subject": f"Une collaboration avec {brand['nom']} ?", "body": "\n".join(lines_c)},

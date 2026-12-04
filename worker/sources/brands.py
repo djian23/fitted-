@@ -373,12 +373,16 @@ def from_registre(client: httpx.Client, search: dict, preset: dict, limit: int) 
             if stats["found"] >= limit:
                 next_page = page
                 break
-            r = client.get(REGISTRE_URL, params={**params, "page": page}, timeout=20,
-                           headers={"User-Agent": USER_AGENT})
-            runs.add(key, calls=1)
-            if r.status_code == 429:
+            for attempt in (1, 2):                         # 429 : on réessaie LA MÊME page (avant : sautée pour de bon)
+                r = client.get(REGISTRE_URL, params={**params, "page": page}, timeout=20,
+                               headers={"User-Agent": USER_AGENT})
+                runs.add(key, calls=1)
+                if r.status_code != 429 or attempt == 2:
+                    break
                 time.sleep(2)
-                continue
+            if r.status_code == 429:                       # toujours limité : on reprendra à cette page
+                next_page = page
+                break
             if r.status_code == 400 and page > 1:          # page au-delà de la fin : on repartira du début
                 next_page = None
                 break

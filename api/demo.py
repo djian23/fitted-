@@ -526,14 +526,14 @@ def _seed_contracts(cur, brands, creators, ago):
     fitted = {"role": "fitted", "nom": DEMO_IDENTITY["representant"], "email": DEMO_IDENTITY["email"]}
     signed_b = brand_row(next(b for b in brands if b["st"] == "signed"))
     meeting_b = brand_row(next(b for b in brands if b["st"] == "meeting"))
-    deal = lambda b: {"marque.siren": "900 000 0%02d" % (sum(map(ord, b["nom"])) % 90), "marque.adresse": f"12 rue Imaginaire, {b['ville']}",
-                      "marque.representant": "Camille Roux", "formule": "abonnement mensuel", "montant": "4 500",
+    deal = lambda b, rep: {"marque.siren": "900 000 0%02d" % (sum(map(ord, b["nom"])) % 90), "marque.adresse": f"12 rue Imaginaire, {b['ville']}",
+                      "marque.representant": rep, "formule": "abonnement mensuel", "montant": "4 500",
                       "commission": "20", "marque.site": b["domaine"] or "marque.example"}
-    contract("partenariat-marque", signed_b, "signed", 9, deal(signed_b),
+    contract("partenariat-marque", signed_b, "signed", 9, deal(signed_b, "Camille Roux"),
              [{**fitted, "signed": 8}, {"role": "marque", "nom": "Camille Roux", "email": f"direction@{_slug(signed_b['nom'])}.example",
                                        "token": DEMO_TOKENS["signe"], "doc": DEMO_TOKENS["document"], "signed": 7}],
              signed_b["nom"])
-    contract("partenariat-marque", meeting_b, "sent", 2, deal(meeting_b),
+    contract("partenariat-marque", meeting_b, "sent", 2, deal(meeting_b, "Inès Morel"),
              [{**fitted, "signed": 1}, {"role": "marque", "nom": "Inès Morel", "email": f"direction@{_slug(meeting_b['nom'])}.example",
                                        "token": DEMO_TOKENS["a_signer"]}],
              meeting_b["nom"])

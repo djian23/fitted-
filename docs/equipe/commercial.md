@@ -514,3 +514,111 @@ Les domaines de `worker/domains.py` sont regroupés en 10 groupes. Les mots-clé
 - Benchmarks : [Instantly 2026](https://instantly.ai/cold-email-benchmark-report-2026), [Belkins](https://belkins.io/blog/cold-email-response-rates), [Smartlead](https://www.smartlead.ai/benchmarks), [Saleshandy](https://saleshandy.com/blog/cold-email-statistics/), [Gong](https://www.gong.io/blog/does-cold-email-even-work-any-more-heres-what-the-data-says), [Gong CTA](https://www.gong.io/blog/this-surprising-cold-email-cta-will-help-you-book-a-lot-more-meetings), [Expandi LinkedIn](https://expandi.io/state-of-linkedin-outreach-h2-2026/), [Overloop FR](https://overloop.com/fr/blog/linkedin-vs-email-prospection-b2b), [lemlist multicanal](https://lemlist.com/blog/multichannel-outbound-strategy-best-practices-that-actually-scale)
 - Marché : [ARPP et France Pub via La Réclame](https://lareclame.fr/arpp-francepub-influence-332618), [Kolsquare 2026/2027](https://www.kolsquare.com/fr/etudes-et-livres-blancs/futur-marketing-influence-france-2026-2027), [Siècle Digital, Reech](https://siecledigital.fr/2026/01/22/marketing-dinfluence-des-budgets-en-hausse-et-des-pratiques-plus-matures-en-france/)
 - Données : [Meta ads_archive](https://developers.facebook.com/docs/graph-api/reference/ads_archive/), [API BODACC](https://www.data.gouv.fr/dataservices/api-bulletin-officiel-des-annonces-civiles-et-commerciales-bodacc), [API Offres d'emploi](https://www.data.gouv.fr/fr/dataservices/api-offres-demploi/), [TikTok Commercial Content API](https://developers.tiktok.com/products/commercial-content-api)
+
+## Revue de la vague 2 (4 décembre 2026)
+
+Fichiers relus :
+- `dashboard/src/lib/templates.js` ;
+- `accroche`, `footer` et `with_footer` dans `worker/outreach/sequences.py` ;
+- `pitch()` dans `api/routers/matching.py` ;
+- `worker/domains.py`.
+
+Questions posées à chaque texte :
+- Décroche-t-il un échange ?
+- Est-il crédible pour une marque de 5 à 50 personnes ?
+- Le ton est-il juste (vous ou tu) et le texte neutre en genre ?
+- Respecte-t-il les règles : moins de 90 mots, une seule question, ni emoji ni chiffre invérifiable ?
+- Est-il conforme au droit : loi influence, CNIL, loi Evin, allégations santé ?
+
+### Ce qui est bon
+
+- **Structure.** Le premier email reste court (72 à 81 mots selon le domaine). Il part d'une observation réelle, l'`{accroche}`, puis donne un problème métier propre au domaine, une offre et une seule question d'intérêt. Cette question (« Je vous envoie 3 profils ? ») est le meilleur choix d'après les benchmarks.
+- **Relances.** Elles apportent un exemple concret au lieu de « je me permets de relancer », et la dernière ferme la porte proprement.
+- **Domaines réglementés.** Santé, compléments, alcool et finance ont des modèles prudents : la question ne demande pas de rendez-vous, il n'y a pas de promesse de résultat et la relecture avant publication est explicite.
+- **Accroche.** L'ordre de priorité est bon : « cité par des créateurs », puis publicité Meta, puis signaux, puis e-commerce. La phrase est factuelle et n'invente rien.
+- **Pied d'email.** Il donne l'origine des données et un moyen simple de s'opposer, et il tient la liste repoussoir à jour. C'est exactement ce que demande la CNIL en B2B.
+- **`pitch()`.** Le texte est neutre en genre (le test le vérifie), garde « sans promesse de résultat » et réutilise les marques déjà citées par le profil. C'est le meilleur argument pour les deux côtés.
+- **Domaines.** Les 70 domaines sont cohérents entre Python et JS. Les domaines interdits (médecine esthétique, nicotine) ou encadrés (jeux, crypto, alcool) sont bien isolés par les négatifs et les avertissements.
+
+### Ce que j'ai corrigé
+
+Dans `templates.js` :
+- « créateurs {domaine} » devient « créateurs et créatrices {domaine} » dans les dix angles marque et l'email créateur.
+- Beauté : « vérifiés, sans faux abonnés » devient « dont l'audience est vérifiée ». Ce n'est plus une promesse absolue qu'on ne peut pas prouver.
+- Santé : l'exemple ne présente plus un professionnel de santé comme prescripteur. Une publicité grand public ne peut pas s'appuyer sur la recommandation d'un professionnel de santé. L'exemple ajoute aussi la mention « Collaboration commerciale ».
+- Alcool : ajout de l'audience adulte et du message sanitaire obligatoire, et l'exemple exclut toute mise en scène festive (loi Evin).
+- Générique : « créateurs choisis avec vous » devient « profils choisis avec vous ».
+- DM, relance : ajout de « Si ce n'est pas pour toi, réponds STOP et je n'insiste pas ». Un DM n'a pas de pied automatique : sans cette phrase, il n'y avait aucun moyen de s'opposer.
+- Ajout des règles correspondantes dans le commentaire d'en-tête.
+
+Dans `pitch()` :
+- « J'ai une marque {domaine} » laissait croire que la marque était déjà cliente. La phrase devient « Je pense à une marque {domaine} ».
+- La phrase sur la publicité Meta dit maintenant ce que cela apporte au profil : la marque sait ce qu'un contenu peut lui apporter.
+- « Le format qui marche bien » était une affirmation invérifiable : il devient « Le format que je te proposerais ».
+- La question finale est plus directe : « Ça te dit que je présente ton profil à la marque ? »
+
+Dans `domains.py`, négatifs trop larges resserrés :
+- mode : « arrivage » excluait les boutiques multimarques locales, qui sont de bons prospects. Remplacé par « contrefaçon » (mode et mode homme).
+- montres : « rachat » devient « rachat de montres|rachat cash|achat cash ».
+- électroménager : « pièces détachées » devient « vente de pièces détachées » et ses variantes.
+- voyage : « visa » devient « demande de visa en ligne|visa express|obtention de visa ».
+
+Dans `domains.py`, négatifs ajoutés pour les animaux :
+- chiots ou chatons à vendre ou disponibles ;
+- portée disponible ;
+- élevage et éleveur ;
+- animaux exotiques et NAC exotiques (la promotion d'animaux non domestiques est interdite).
+
+Dans `domains.py`, signaux ajoutés :
+- beauté : routine ;
+- food : dégustation, coffret ;
+- maison : showroom, petites séries, pièces uniques, matières naturelles ;
+- sport : running, trail, « testé par des athlètes », réparable, garantie à vie.
+
+Vérifications :
+- tests de `test_messages.py` : verts ;
+- `check_domains_v2.py` : OK ;
+- `vite build` : OK.
+
+Il reste trois échecs dans `test_reliability.py::test_mailbox_errors_stop_the_pass_without_penalty`. Ils viennent du traitement des erreurs de boîte mail dans `process_sequences` et `mailer.py`, que quelqu'un modifiait pendant ma revue. Ces fichiers sont hors de mon périmètre et le texte des messages n'y est pour rien.
+
+### La phrase « Vos coordonnées proviennent de votre site ou de vos pages publiques »
+
+**Mon avis : il faut la changer.** Elle est exacte pour un contact@ ou une adresse affichée sur le site. Elle est inexacte quand l'adresse a été reconstituée (prenom.nom@domaine) : l'adresse elle-même ne figure nulle part.
+
+**Ce que dit le droit.** La CNIL admet l'intérêt légitime pour une adresse déduite, si le message concerne le métier de la personne. Mais l'information sur l'origine des données doit être loyale (RGPD, art. 14). Annoncer une source fausse est précisément ce qu'un destinataire agacé signalera, et c'est ce qui affaiblit la défense en cas de plainte.
+
+**Ce que je recommande, par ordre de préférence :**
+1. **Pied adapté à la source.** Stocker la source de l'adresse pour chaque prospect (`email_source` : site, réseaux, déduite, annuaire) et choisir le pied en fonction. Pour une adresse déduite : « Votre adresse a été déduite du format des adresses de {marque} ; votre nom et votre fonction proviennent de pages publiques. » C'est le plus honnête, et c'est aussi plus crédible.
+2. **À défaut, une formule unique vraie dans tous les cas** : « Votre adresse professionnelle a été trouvée ou déduite à partir de sources publiques (site, réseaux sociaux, registre des entreprises). »
+
+**Ce que le changement implique :**
+- La phrase est dupliquée dans `ORIGIN` (`sequences.py`) et dans `templates.js`, et un test l'affirme mot pour mot. Il faut donc changer les trois ensemble.
+- Il faut vérifier que la nouvelle formule ne déclenche pas les expressions de `replies.py` qui détectent les réponses positives ou négatives.
+
+Je ne l'ai pas modifiée moi-même, pour ces raisons et parce que le choix entre les deux options revient au produit.
+
+### Ce qui reste à décider
+
+1. **Pied d'email pour les adresses reconstituées.** Voir la section précédente.
+2. **STOP dans le premier DM.** Je l'avais ajouté, puis je l'ai retiré : il fait dépasser 60 mots au DM loisirs, et un test fixe le texte du DM food mot pour mot. Il faut choisir : soit on garde le STOP seulement dans la relance (état actuel), soit on raccourcit le premier DM et on met à jour le test.
+   - Les DM relèvent probablement de l'article L34-5 du CPCE. Les mettre dans les deux messages est le plus sûr.
+3. **Accroche « diffuse N publicités ».** Le nombre est ce que notre recherche a trouvé, pas forcément le total. « J'ai repéré N publicités… » serait plus juste, et la marque ne pourrait pas nous contredire sur le chiffre.
+4. **Avertissements manquants.** Il manque un `avertissement` pour plusieurs domaines :
+   - bébé, jouets et famille : enfants, laits infantiles dont la publicité est interdite ;
+   - animaux : animaux non domestiques ;
+   - jeux vidéo : public mineur ;
+   - formation : CPF, démarchage interdit ;
+   - écologie : allégations environnementales, loi Climat.
+
+   Il faut les ajouter en miroir dans `dashboard/src/lib/domains.js`, qui n'était pas dans mon périmètre.
+5. **Négatifs globaux trop larges dans `worker/keywords.py`** (hors périmètre) :
+   - « community manager|smm » côté créateurs : beaucoup de micro-influenceurs et micro-influenceuses sont aussi CM indépendants ;
+   - « actu|actualité|citations » : ces mots excluent des profils légitimes ;
+   - « injection » : il exclut des profils sur le diabète et l'injection plastique ;
+   - « casino » : il touche l'enseigne Géant Casino.
+
+   Pour chacun, il faut une expression plus précise.
+6. **Écart dans le texte.** Le dernier email marque part à J+10, alors que ce document recommande J+14. C'est acceptable, mais à mesurer.
+7. **Libellés avec « & ».** Ils donnent « créateurs et créatrices vins & spiritueux ». C'est lisible, mais un libellé court par domaine serait plus naturel.
+8. **Tâches multicanales.** Il n'y a pas encore d'étapes de tâche dans les séquences : visite du profil Instagram, appel. Elles sont prévues dans ce document (§3).

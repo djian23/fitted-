@@ -67,7 +67,8 @@ DOMAINS = {
         "signaux": ["petites séries", "slow fashion", "collection capsule", "pièces uniques", "matières naturelles",
                     "coton bio", "upcycling", "look du jour|looks du jour|ootd", "conseils mode", "styliste",
                     "grande taille|grandes tailles|curvy"],
-        "negatifs": ["dupe|dupes", "replica|réplique|répliques", "arrivage|arrivages|nouvel arrivage", "prix usine"],
+        # « nouvel arrivage » n'élimine pas : les boutiques multimarques locales sont des commerces prospectables
+        "negatifs": ["dupe|dupes", "replica|réplique|répliques", "contrefaçon|contrefaçons", "prix usine"],
     },
     "modehomme": {
         "label": "Mode homme", "group": G_MODE,
@@ -79,7 +80,7 @@ DOMAINS = {
         "naf": ["47.71Z", "14.13Z"],
         "signaux": ["sur mesure", "savoir-faire", "chemiserie", "tailleur", "style masculin", "conseils style",
                     "denim brut|selvedge", "laine mérinos", "vestiaire masculin"],
-        "negatifs": ["dupe|dupes", "replica|réplique|répliques", "arrivage|arrivages|nouvel arrivage"],
+        "negatifs": ["dupe|dupes", "replica|réplique|répliques", "contrefaçon|contrefaçons"],
     },
     "chaussures": {
         "label": "Chaussures & sneakers", "group": G_MODE,
@@ -153,7 +154,7 @@ DOMAINS = {
         "naf": ["26.52Z", "47.77Z"],
         "signaux": ["mouvement automatique|automatique", "assemblée en france|assemblé en france|assemblées en france",
                     "horlogerie française", "verre saphir|saphir", "bracelet cuir|bracelets", "besançon", "microbrand|micro-marque", "étanche"],
-        "negatifs": ["replica|réplique|répliques", "rachat de montres|rachat", "achat vente", "dupe|dupes"],
+        "negatifs": ["replica|réplique|répliques", "rachat de montres|rachat cash|achat cash", "achat vente", "dupe|dupes"],
     },
     "secondemain": {
         "label": "Seconde main & vintage", "group": G_MODE,
@@ -191,7 +192,8 @@ DOMAINS = {
         "naf": ["47.75Z", "20.42Z", "96.02B"],
         "signaux": ["cosmétiques naturels|cosmétique naturelle", "cosmétique bio|cosmétiques bio", "vegan", "cruelty free|cruelty-free",
                     "clean beauty", "slow cosmétique", "formulé en france|formulés en france", "ingrédients naturels",
-                    "peau sensible|peaux sensibles", "cosmétique solide|cosmétiques solides", "nouveau soin|nouveaux soins"],
+                    "peau sensible|peaux sensibles", "cosmétique solide|cosmétiques solides", "nouveau soin|nouveaux soins",
+                    "routine|routines"],
         "negatifs": ["blanchiment de la peau|dépigmentant|dépigmentation|hydroquinone", "dupe|dupes", "contrefaçon|contrefaçons"],
     },
     "parfums": {
@@ -391,7 +393,8 @@ DOMAINS = {
         "ads": ["livraison repas", "box repas", "produits gourmands", "snacking sain"],
         "naf": ["10.89Z", "47.29Z"],
         "signaux": ["fait maison", "produits locaux|local", "artisanal|artisanale", "recette|recettes", "sans gluten", "circuit court",
-                    "producteur|producteurs|productrice", "sans additifs|sans additif", "box|abonnement", "nouvelle recette"],
+                    "producteur|producteurs|productrice", "sans additifs|sans additif", "box|abonnement", "nouvelle recette",
+                    "dégustation|dégustations", "coffret|coffrets|coffret cadeau"],
         # une simple présence sur Uber Eats ou Deliveroo n'élimine pas : ce sont des commerces locaux prospectables
         "negatifs": ["dark kitchen|ghost kitchen", "devenir franchisé|réseau de franchise|master franchise"],
     },
@@ -505,7 +508,8 @@ DOMAINS = {
         "ads": ["décoration intérieure", "linge de maison", "bougie parfumée", "déco"],
         "naf": ["47.59B", "47.51Z"],
         "signaux": ["bougie artisanale|bougies artisanales|cire végétale", "linge de maison", "fait main", "lin lavé",
-                    "céramique", "objets chinés|chiné|chinés", "home tour", "avant après|avant/après"],
+                    "céramique", "objets chinés|chiné|chinés", "home tour", "avant après|avant/après",
+                    "showroom", "petites séries|pièces uniques", "matières naturelles"],
         "negatifs": ["produits viraux|produit viral", "import chine|importé de chine"],
     },
     "mobilier": {
@@ -564,7 +568,9 @@ DOMAINS = {
         "ads": ["électroménager", "aspirateur", "robot cuiseur", "airfryer"],
         "naf": ["47.54Z", "27.51Z"],
         "signaux": ["garantie", "réparable|réparabilité", "recettes|recette", "démonstration|démo", "économies d'énergie", "sav"],
-        "negatifs": ["pièces détachées", "électroménager professionnel"],
+        # « pièces détachées disponibles » est un bon signe (réparabilité) : seuls les vendeurs de pièces sont écartés
+        "negatifs": ["vente de pièces détachées|magasin de pièces détachées|spécialiste des pièces détachées",
+                     "électroménager professionnel"],
     },
 
     # ───────── Famille & animaux ─────────
@@ -616,7 +622,9 @@ DOMAINS = {
         "signaux": ["croquettes naturelles|alimentation naturelle", "toilettage|toiletteuse|toiletteur",
                     "éducateur canin|éducatrice canine", "comportementaliste", "sans céréales", "adoption|adopté|adoptée"],
         # vente d'animaux et animaux non domestiques : hors cible (et interdits en promotion pour les seconds)
-        "negatifs": ["chiots à vendre|chatons à vendre", "portée disponible", "élevage", "animaux exotiques"],
+        # « élevage » seul écartait aussi les marques de croquettes « viande d'élevage français »
+        "negatifs": ["chiots à vendre|chatons à vendre|chiots disponibles|chatons disponibles", "portée disponible",
+                     "élevage canin|élevage félin|élevage familial|éleveur canin|éleveuse canine", "animaux exotiques|nac exotiques"],
     },
 
     # ───────── Sport & loisirs ─────────
@@ -628,7 +636,8 @@ DOMAINS = {
         "maps": ["magasin de sport", "club de sport", "complexe sportif", "magasin de running"],
         "ads": ["vêtements de sport", "équipement de sport", "chaussures de running", "legging sport"],
         "naf": ["47.64Z", "32.30Z"],
-        "signaux": ["textile technique", "recyclé|recyclés", "club", "coach|coachs", "performance", "marque engagée"],
+        "signaux": ["textile technique", "recyclé|recyclés", "club", "coach|coachs", "performance", "marque engagée",
+                    "running|trail", "testé par des athlètes|testés par des athlètes|testé par nos athlètes", "réparable|garantie à vie"],
         "negatifs": ["revente de billets", "dopage", "stéroïdes|anabolisant|anabolisants"],
     },
     "fitness": {
@@ -750,7 +759,8 @@ DOMAINS = {
         "naf": ["79.11Z", "79.12Z"],
         "signaux": ["voyages sur mesure|voyage sur mesure", "road trip|roadtrip",
                     "slow travel|voyager autrement", "écotourisme", "carnet de voyage", "bagages", "petits groupes"],
-        "negatifs": ["erreur de prix", "demande de visa|visa", "immigration"],
+        # « visa » seul écartait les agences de voyage qui aident aux formalités
+        "negatifs": ["erreur de prix", "demande de visa en ligne|visa express|obtention de visa", "immigration"],
     },
     "hotels": {
         "label": "Hôtels & hébergements", "group": G_VOYAGE,

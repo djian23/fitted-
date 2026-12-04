@@ -85,6 +85,10 @@ export default function ProspectDrawer({ kind, id, onClose }) {
             Pas d’adresse email sur cette fiche : ajoute-en une avec « Modifier » pour pouvoir lui écrire.
           </p>
         )}
+        <button type="button" className="btn-ghost btn-sm min-h-[40px] w-full sm:w-auto"
+          onClick={() => { onClose(); navigate(`/contracts?new=1&${kind === 'brand' ? 'brand_id' : 'creator_id'}=${id}`) }}>
+          Générer un contrat
+        </button>
       </div>
 
       <KeyFigures kind={kind} p={p} timeline={timeline} />

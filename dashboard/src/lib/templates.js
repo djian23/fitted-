@@ -355,7 +355,9 @@ export function sampleProspect(kind, domain, profileId) {
    - relances courtes qui apportent quelque chose (un exemple de profil, un moment de l'année), dernier message de rupture poli ;
    - aucun tarif, aucun chiffre de résultat, aucun nom de client ; secteurs encadrés : ton prudent, aucune promesse de résultat ;
    - {accroche} n'a pas de point final : on écrit « {accroche}. » ; {ville} et {abonnes}, souvent vides, ne sont pas utilisés ;
-     {domaine} est placé là où son absence ne casse pas la phrase (« des créateurs {domaine} vérifiés »). */
+     {domaine} est placé là où son absence ne casse pas la phrase (« des créateurs et créatrices {domaine} vérifiés ») ;
+   - formulations neutres en genre : « créateurs et créatrices », « un profil », « quelqu’un » ;
+   - santé : jamais un professionnel de santé présenté comme prescripteur d’un produit ; alcool : message sanitaire rappelé. */
 
 // Apostrophes droites dans les messages, comme l'accroche et la mention ajoutées par le worker
 const plain = (s) => s.replace(/’/g, "'")
@@ -386,20 +388,21 @@ function createurEmail({ id, groupe, domaine, titre, court, resume, marques, con
     id, cible: 'creator', canal: 'email', groupe, domaine, titre, court, resume,
     nom: `Créateurs ${court} · invitation`,
     steps: [
-      email('des marques {domaine} pour {handle}', `Salut {prenom},\n\n{accroche}. Je m’occupe des créateurs chez Fitted : on met en relation des profils comme le tien avec des marques ${marques}.\n\nL’inscription est gratuite, tu choisis les marques avec qui tu travailles et chaque collaboration est encadrée par un contrat écrit.\n\nJe t’envoie le lien ?`),
+      email('des marques {domaine} pour {handle}', `Salut {prenom},\n\n{accroche}. Je m’occupe des créateurs et créatrices chez Fitted : on met en relation des profils comme le tien avec des marques ${marques}.\n\nL’inscription est gratuite, tu choisis les marques avec qui tu travailles et chaque collaboration est encadrée par un contrat écrit.\n\nJe t’envoie le lien ?`),
       email('', `Salut {prenom},\n\nJe reviens vers toi une seule fois. ${concret}\n\nSi ce n’est pas le moment, aucun souci, c’est mon dernier message. Ça t’intéresse ?`, 5),
     ],
   }
 }
 
-/** DM Instagram : court, sans lien au premier message, une relance qui donne un exemple. */
+/** DM Instagram : court, sans lien au premier message, une relance qui donne un exemple.
+    Un DM ne reçoit pas le pied automatique des emails : le moyen de s'opposer (STOP) est donc écrit dans chaque message. */
 function createurDm({ id, groupe, domaine, titre, court, resume, marques, exemple }) {
   return {
     id, cible: 'creator', canal: 'instagram_dm', groupe, domaine, titre, court, resume,
     nom: `Créateurs ${court} · DM Instagram`,
     steps: [
       email('', `Salut {prenom} ! {accroche}. Chez Fitted, on met en relation des profils comme le tien avec des marques ${marques}. C’est gratuit et tu choisis tes collabs. Je t’envoie le lien ?`),
-      email('', `Salut {prenom}, je relance une seule fois. Une collab via Fitted, c’est par exemple ${exemple}, avec un contrat clair. Si ce n’est pas pour toi, aucun souci. Ça t’intéresse ?`, 5),
+      email('', `Salut {prenom}, je relance une seule fois. Une collab via Fitted, c’est par exemple ${exemple}, avec un contrat clair. Si ce n’est pas pour toi, réponds STOP et je n’insiste pas. Ça t’intéresse ?`, 5),
     ],
   }
 }
@@ -412,7 +415,7 @@ const SECTEURS = [
       resume: 'L’angle : voir la pièce portée par quelqu’un qui nous ressemble. Créateurs « looks du jour », morphologies variées, gros plans pour les bijoux.',
       sujet: 'créateurs {domaine} pour {marque}',
       probleme: 'Une pièce se vend mieux quand on la voit portée par quelqu’un qui nous ressemble, ce que les photos studio montrent rarement.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés (5 000 à 100 000 abonnés) aux styles et morphologies variés, dont les contenus portés peuvent aussi servir sur vos fiches produit.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés (5 000 à 100 000 abonnés) aux styles et morphologies variés, dont les contenus portés peuvent aussi servir sur vos fiches produit.',
       exemple: 'Concrètement, voici le type de profil que j’imagine pour {marque} : quelqu’un qui publie ses tenues du quotidien, filme ses essayages en Reels et dont la communauté demande la taille ou la référence en commentaire.',
       moment: 'Les collections de printemps se préparent dès janvier, et les cadeaux de fin d’année dès octobre',
     },
@@ -429,7 +432,7 @@ const SECTEURS = [
       resume: 'L’angle : la confiance. Des tests sincères (texture, routine) par des créateurs vérifiés, choisis par type de peau, de cheveux ou de pratique.',
       sujet: 'des tests créateurs pour {marque}',
       probleme: 'En beauté comme en bien-être, on essaie un produit après l’avoir vu testé par quelqu’un de confiance : la texture, la routine, un avis sincère.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, sans faux abonnés, que vous pouvez choisir par type de peau, de cheveux ou de pratique.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} dont l’audience est vérifiée, que vous pouvez choisir par type de peau, de cheveux ou de pratique.',
       exemple: 'Un exemple de profil pour {marque} : quelqu’un qui montre sa routine en Reels, détaille les textures en gros plan et répond en story aux questions de sa communauté. Nous vérifions aussi les mentions obligatoires sur chaque publication.',
       moment: 'La rentrée, les coffrets de fin d’année et janvier sont les grands moments du secteur',
     },
@@ -447,9 +450,9 @@ const SECTEURS = [
       resume: 'Secteur encadré, ton prudent : pédagogie et prévention autour de produits sans prescription, contenus relus avant publication, aucune promesse de résultat.',
       sujet: 'contenus de prévention pour {marque}',
       probleme: 'Dans la santé, la communication est très encadrée, et c’est souvent ce qui retient les marques sur Instagram.',
-      offre: 'Chez Fitted, nous travaillons avec des créateurs {domaine} sérieux sur des contenus de pédagogie et de prévention, autour de produits sans prescription, avec un contrat écrit et une relecture avant publication.',
+      offre: 'Chez Fitted, nous travaillons avec des créateurs et créatrices {domaine} sérieux sur des contenus de pédagogie et de prévention, autour de produits sans prescription, avec un contrat écrit et une relecture avant publication.',
       question: ASK_CAREFUL, question2: ASK_CAREFUL_AGAIN,
-      exemple: 'Pour préciser : nous ne faisons ni promotion d’actes médicaux ni promesse de résultat. Un exemple de format : une pharmacienne ou un kiné qui crée du contenu, quand les règles de sa profession le permettent, et explique en Reel comment bien utiliser un produit, avec la mention « Collaboration commerciale ».',
+      exemple: 'Pour préciser : nous ne faisons ni promotion d’actes médicaux ni promesse de résultat. Un exemple de format : un profil spécialisé dans la prévention qui explique en Reel comment bien utiliser un produit, sans se présenter comme prescripteur, avec la mention « Collaboration commerciale ».',
       moment: 'Les campagnes de prévention se préparent souvent pour la rentrée et pour l’hiver',
     },
     createur: {
@@ -466,7 +469,7 @@ const SECTEURS = [
       resume: 'L’angle : faire goûter et se faire découvrir. Créateurs locaux, dégustations filmées, recettes, et un code ou une réservation pour suivre les résultats.',
       sujet: 'faire goûter {marque}',
       probleme: 'Pour donner envie de goûter, rien ne remplace une dégustation filmée ou une recette partagée par quelqu’un que l’on suit, idéalement près de chez soi.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, y compris locaux, et un code ou une offre de réservation permet de suivre ce que chaque collaboration apporte.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, y compris locaux, et un code ou une offre de réservation permet de suivre ce que chaque collaboration apporte.',
       exemple: 'Un exemple concret pour {marque} : un créateur ou une créatrice de votre région qui vient filmer une visite ou une dégustation, publie un Reel et partage un code en story pendant une semaine.',
       moment: 'Pâques, les beaux jours puis les fêtes de fin d’année arrivent vite dans ce secteur',
     },
@@ -483,7 +486,7 @@ const SECTEURS = [
       resume: 'L’angle : se projeter dans un vrai intérieur. Home tours, avant-après et tutos, des contenus qui restent utiles longtemps.',
       sujet: '{marque} dans de vrais intérieurs',
       probleme: 'Un meuble ou un objet se vend mieux quand on le voit dans un vrai intérieur, avec sa lumière et ses proportions, qu’en photo studio.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés qui montrent les produits chez eux, en avant-après, tutos ou visites. Ces contenus restent utiles longtemps.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés qui montrent les produits chez eux, en avant-après, tutos ou visites. Ces contenus restent utiles longtemps.',
       exemple: 'Un exemple de profil pour {marque} : quelqu’un qui rénove ou décore son logement, le partage en Reels « avant-après » et dont la communauté demande d’où vient chaque objet.',
       moment: 'Le printemps (jardin, terrasse, travaux) et la rentrée (déménagements) sont les deux grands moments du secteur',
     },
@@ -500,7 +503,7 @@ const SECTEURS = [
       resume: 'L’angle : la confiance entre parents ou entre propriétaires d’animaux. Tests sur la durée, cadre clair pour l’image des enfants.',
       sujet: 'créateurs {domaine} pour {marque}',
       probleme: 'Les parents, comme les propriétaires d’animaux, se recommandent beaucoup de produits entre eux, à condition de faire confiance à la personne qui en parle.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés qui testent sur la durée, et nous cadrons chaque collaboration, y compris l’image des enfants.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés qui testent sur la durée, et nous cadrons chaque collaboration, y compris l’image des enfants.',
       exemple: 'Un exemple de format pour {marque} : « un mois avec… », où un parent ou un propriétaire d’animal utilise le produit au quotidien et raconte en stories ce qui change vraiment.',
       moment: 'La rentrée et Noël se préparent tôt dans ce secteur, souvent dès septembre',
     },
@@ -517,7 +520,7 @@ const SECTEURS = [
       resume: 'L’angle : la preuve par la pratique. Des créateurs par discipline ou par passion qui testent en conditions réelles.',
       sujet: 'créateurs {domaine} pour {marque}',
       probleme: 'Dans le sport comme dans les loisirs, on fait confiance à ceux qui pratiquent : un produit testé en conditions réelles convainc plus qu’une fiche produit.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, par discipline ou par passion, qui testent sur plusieurs semaines devant une communauté de passionnés.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, par discipline ou par passion, qui testent sur plusieurs semaines devant une communauté de passionnés.',
       exemple: 'Un exemple de profil pour {marque} : quelqu’un qui pratique chaque semaine, montre le produit à l’entraînement, en sortie ou en session, puis fait un retour honnête après quelques semaines.',
       moment: 'Janvier, le printemps et la rentrée sont les grands moments du sport, et Noël celui des loisirs',
     },
@@ -534,7 +537,7 @@ const SECTEURS = [
       resume: 'L’angle : inspirer avant la réservation et remplir les périodes creuses, avec un code ou un lien de réservation directe.',
       sujet: 'créateurs {domaine} pour {marque}',
       probleme: 'Avant de réserver, on cherche à se projeter : un séjour ou une sortie racontés par quelqu’un que l’on suit donnent plus envie que des photos de catalogue.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, et un code ou un lien de réservation directe permet de suivre les réservations obtenues.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, et un code ou un lien de réservation directe permet de suivre les réservations obtenues.',
       exemple: 'Une idée concrète pour {marque} : inviter un créateur ou une créatrice trois à quatre mois avant une période creuse, pour des contenus « week-end à… » publiés au moment où l’on réserve. Le séjour offert est prévu dans un contrat écrit.',
       moment: 'Les réservations d’été se décident dès janvier, et l’arrière-saison se prépare au printemps',
     },
@@ -551,7 +554,7 @@ const SECTEURS = [
       resume: 'L’angle : la démonstration. Unboxing, tutos, « je teste pendant 30 jours », et des vidéos courtes réutilisables en publicité.',
       sujet: 'démos créateurs pour {marque}',
       probleme: 'Un produit ou un service se comprend mieux en démonstration : quelqu’un qui le prend en main, montre à quoi il sert et ce qu’il change au quotidien.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés pour ces démonstrations, en Reels ou en vidéos courtes que vous pouvez réutiliser dans vos publicités.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés pour ces démonstrations, en Reels ou en vidéos courtes que vous pouvez réutiliser dans vos publicités.',
       exemple: 'Un exemple de format pour {marque} : « je teste pendant 30 jours », où un créateur ou une créatrice utilise votre produit, montre les étapes clés et partage un code ou un lien suivi. Vous voyez ainsi ce que chaque contenu apporte.',
       moment: 'Janvier, la rentrée et la fin d’année sont les moments où l’on s’équipe et où l’on s’organise',
     },
@@ -568,7 +571,7 @@ const SECTEURS = [
       resume: 'L’angle : raconter une démarche ou un savoir-faire, à petit budget. Créateurs locaux qui montrent les coulisses.',
       sujet: 'raconter {marque} autrement',
       probleme: 'Une démarche ou un savoir-faire se transmet mieux quand quelqu’un le raconte à sa communauté, sans gros budget publicitaire.',
-      offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, souvent locaux, qui aiment montrer les coulisses : fabrication, atelier, actions sur le terrain.',
+      offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, souvent locaux, qui aiment montrer les coulisses : fabrication, atelier, actions sur le terrain.',
       exemple: 'Un exemple de format pour {marque} : une visite des coulisses, filmée en Reel par un créateur ou une créatrice de votre région, avec une story qui renvoie vers votre site.',
       moment: 'La fin d’année, avec les cadeaux et les dons, est le grand moment pour ce type de contenu',
     },
@@ -589,7 +592,7 @@ const ENCADRES = [
     resume: 'Secteur encadré, ton prudent : contenus d’usage et de routine, sans allégation de santé non autorisée ni avant-après, relus avant publication.',
     sujet: 'créateurs {domaine} pour {marque}',
     probleme: 'Sur les compléments alimentaires, les allégations de santé sont strictement encadrées, et beaucoup de contenus d’influence promettent plus que ce qui est autorisé.',
-    offre: 'Chez Fitted, nous travaillons avec des créateurs {domaine} vérifiés sur des contenus d’usage et de routine, sans allégation non autorisée, avec un contrat écrit et une relecture avant publication.',
+    offre: 'Chez Fitted, nous travaillons avec des créateurs et créatrices {domaine} vérifiés sur des contenus d’usage et de routine, sans allégation non autorisée, avec un contrat écrit et une relecture avant publication.',
     question: ASK_CAREFUL, question2: ASK_CAREFUL_AGAIN,
     exemple: 'Pour préciser : pas d’avant-après ni de promesse de résultat. Un exemple de format : quelqu’un qui montre simplement comment le produit s’intègre dans sa journée, avec la mention « Collaboration commerciale » et les mentions obligatoires.',
     moment: 'Janvier et la rentrée sont les moments où l’on revoit ses habitudes',
@@ -600,9 +603,9 @@ const ENCADRES = [
     resume: 'Secteur encadré, ton prudent : contenus informatifs (origine, savoir-faire), audience majeure uniquement, sans mise en scène festive.',
     sujet: 'créateurs {domaine} pour {marque}',
     probleme: 'Pour le vin et les spiritueux, la loi Evin limite fortement ce que l’on peut montrer sur Instagram, et beaucoup de maisons préfèrent s’abstenir.',
-    offre: 'Chez Fitted, nous travaillons avec des créateurs {domaine} dont l’audience est majeure, sur des contenus informatifs (origine, fabrication, accords mets et vins) relus avant publication.',
+    offre: 'Chez Fitted, nous travaillons avec des créateurs et créatrices {domaine} à l’audience adulte, sur des contenus informatifs (origine, fabrication, accords mets et vins) relus avant publication, avec le message sanitaire obligatoire.',
     question: ASK_CAREFUL, question2: ASK_CAREFUL_AGAIN,
-    exemple: 'Un exemple de format : une visite de la cave ou du domaine, filmée par un profil spécialisé dans le vin, centrée sur le savoir-faire et l’origine, sans mise en scène festive.',
+    exemple: 'Un exemple de format : une visite de la cave ou du domaine, filmée par un profil spécialisé dans le vin, centrée sur le savoir-faire et l’origine, sans mise en scène festive et avec la mention « L’abus d’alcool est dangereux pour la santé ».',
     moment: 'Les vendanges et la fin d’année sont les moments où l’on parle le plus de vin',
   },
   {
@@ -611,7 +614,7 @@ const ENCADRES = [
     resume: 'Secteur encadré, ton prudent : contenus pédagogiques, acteurs autorisés uniquement, aucune promesse de rendement, relecture avant publication.',
     sujet: 'contenus pédagogiques pour {marque}',
     probleme: 'En finance et en assurance, la promotion par des créateurs est encadrée par la loi et réservée aux acteurs autorisés.',
-    offre: 'Chez Fitted, nous travaillons avec des créateurs {domaine} sérieux sur des contenus pédagogiques (budget, épargne, assurance), sans promesse de rendement, avec un contrat écrit et une relecture avant publication.',
+    offre: 'Chez Fitted, nous travaillons avec des créateurs et créatrices {domaine} sérieux sur des contenus pédagogiques (budget, épargne, assurance), sans promesse de rendement, avec un contrat écrit et une relecture avant publication.',
     question: ASK_CAREFUL, question2: ASK_CAREFUL_AGAIN,
     exemple: 'Pour préciser : nous vérifions d’abord que votre activité peut être promue, puis nous proposons des formats d’explication, par exemple un Reel « comment fonctionne… » avec les mentions obligatoires.',
     moment: 'Janvier et la rentrée sont les moments où l’on revoit son budget',
@@ -627,8 +630,8 @@ export const TEMPLATES = [
     resume: 'Pour une marque de n’importe quel domaine : plusieurs créateurs bien choisis plutôt qu’un seul grand compte.',
     sujet: 'créateurs {domaine} pour {marque}',
     probleme: 'Pour une marque comme {marque}, plusieurs créateurs bien choisis produisent souvent plus de contenus réutilisables, sur votre site comme en publicité, qu’un seul grand compte.',
-    offre: 'Chez Fitted, nous sélectionnons des créateurs {domaine} vérifiés, de 5 000 à 100 000 abonnés, dont l’audience est en France et ressemble à vos clients.',
-    exemple: 'Pour rendre les choses concrètes : une première opération pour {marque}, ce serait trois à cinq créateurs choisis avec vous, des contenus que vous pouvez réutiliser, et un suivi des publications de notre côté.',
+    offre: 'Chez Fitted, nous sélectionnons des créateurs et créatrices {domaine} vérifiés, de 5 000 à 100 000 abonnés, dont l’audience est en France et ressemble à vos clients.',
+    exemple: 'Pour rendre les choses concrètes : une première opération pour {marque}, ce serait trois à cinq profils choisis avec vous, des contenus que vous pouvez réutiliser, et un suivi des publications de notre côté.',
     question2: 'Est-ce que ce serait utile pour vos prochains lancements ?',
     moment: 'Un lancement ou les fêtes de fin d’année sont souvent de bons moments pour commencer',
   }),
