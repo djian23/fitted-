@@ -30,10 +30,10 @@
     @apply inline-flex items-center justify-center gap-2 rounded-xl font-bold text-sm px-4 py-2.5 border transition-all duration-150 cursor-pointer whitespace-nowrap;
   }
   .btn-blue {
-    @apply btn bg-blue border-blue text-white hover:bg-blue-h hover:border-blue-h;
+    @apply btn bg-blue border-blue text-white hover:bg-blue-h hover:border-blue-h disabled:opacity-40 disabled:cursor-not-allowed;
   }
   .btn-ghost {
-    @apply btn bg-transparent border-white/20 text-tx hover:border-white/40 hover:text-white;
+    @apply btn bg-transparent border-white/20 text-tx hover:border-white/40 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed;
   }
   .btn-white {
     @apply btn bg-white border-white text-bg hover:bg-[#E8E9EE];
@@ -45,16 +45,20 @@
     @apply inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold font-mono;
   }
   .input {
-    @apply w-full bg-s2 border border-white/8 rounded-xl px-3 py-2.5 text-sm text-tx placeholder-tx3 focus:outline-none focus:border-blue/60 focus:ring-1 focus:ring-blue/40 transition;
+    @apply w-full bg-s2 border border-white/8 rounded-xl px-3 py-2.5 text-base md:text-sm text-tx placeholder-tx3 focus:outline-none focus:border-blue/60 focus:ring-1 focus:ring-blue/40 transition;
   }
   .select {
-    @apply input appearance-none cursor-pointer;
+    @apply input appearance-none cursor-pointer pr-9 bg-no-repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A3A7B4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-position: right 12px center;
+    background-size: 16px;
   }
+  .select option { background: #16161C; }
   .table-th {
-    @apply px-4 py-3 text-left label border-b border-white/8;
+    @apply px-4 py-3 text-left label whitespace-nowrap border-b border-white/8;
   }
   .table-td {
-    @apply px-4 py-3 text-sm text-tx2 border-b border-white/5;
+    @apply px-4 py-3.5 text-sm text-tx2 border-b border-white/5;
   }
 }
 

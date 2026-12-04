@@ -10,33 +10,45 @@ const links = [
   { to: '/jobs',      label: 'Jobs',            icon: CogIcon },
 ]
 
-export default function Sidebar() {
+export function Logo() {
   return (
-    <aside className="w-56 bg-s1 border-r border-white/8 flex flex-col shrink-0 h-screen sticky top-0">
-      {/* Logo */}
-      <div className="px-5 py-5 border-b border-white/8">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-blue flex items-center justify-center shrink-0">
-            <span className="text-white text-sm font-black tracking-tighter">f</span>
-          </div>
-          <div className="leading-none">
-            <span className="text-sm font-extrabold text-white tracking-tight">fitted</span>
-            <span className="ml-1.5 font-mono text-[10px] text-tx3 uppercase tracking-wider">admin</span>
-          </div>
-        </div>
+    <div className="flex items-center gap-2.5">
+      <div className="w-8 h-8 rounded-xl bg-blue flex items-center justify-center shrink-0">
+        <span className="text-white text-sm font-black tracking-tighter">f</span>
+      </div>
+      <div className="leading-none">
+        <span className="text-sm font-extrabold text-white tracking-tight">fitted</span>
+        <span className="ml-1.5 font-mono text-[10px] text-tx3 uppercase tracking-wider">admin</span>
+      </div>
+    </div>
+  )
+}
+
+export default function Sidebar({ open, onClose }) {
+  return (
+    <aside
+      className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[85vw] bg-s1 border-r border-white/8 flex flex-col
+        transition-transform duration-200 ease-out ${open ? 'translate-x-0' : '-translate-x-full'}
+        md:sticky md:top-0 md:z-auto md:w-56 md:max-w-none md:h-screen md:translate-x-0 md:shrink-0`}
+      aria-label="Navigation"
+    >
+      <div className="px-5 py-5 border-b border-white/8 flex items-center justify-between">
+        <Logo />
+        <button onClick={onClose} className="md:hidden p-2 -mr-2 text-tx2 hover:text-white" aria-label="Fermer le menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
 
-      {/* Nav */}
       <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
         <p className="px-3 pb-2 label">Prospection</p>
-        {links.slice(0, 4).map(l => <SideLink key={l.to} {...l} />)}
+        {links.slice(0, 4).map(l => <SideLink key={l.to} {...l} onClick={onClose} />)}
         <p className="px-3 pt-5 pb-2 label">Automation</p>
-        {links.slice(4).map(l => <SideLink key={l.to} {...l} />)}
+        {links.slice(4).map(l => <SideLink key={l.to} {...l} onClick={onClose} />)}
       </nav>
 
       <div className="px-4 py-3 border-t border-white/8 flex items-center justify-between">
         <p className="font-mono text-[10px] text-tx3">fitted.fr · v1.0</p>
-        <button onClick={auth.clear} className="text-xs font-semibold text-tx3 hover:text-white transition-colors">
+        <button onClick={auth.clear} className="text-xs font-semibold text-tx2 hover:text-white transition-colors py-1">
           Déconnexion
         </button>
       </div>
@@ -44,13 +56,14 @@ export default function Sidebar() {
   )
 }
 
-function SideLink({ to, label, icon: Icon }) {
+function SideLink({ to, label, icon: Icon, onClick }) {
   return (
     <NavLink
       to={to}
       end={to === '/'}
+      onClick={onClick}
       className={({ isActive }) =>
-        `flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-semibold transition-colors ${
+        `flex items-center gap-3 px-3 py-2.5 md:py-2 rounded-xl text-[15px] md:text-sm font-semibold transition-colors ${
           isActive
             ? 'bg-white/8 text-white'
             : 'text-tx2 hover:bg-white/5 hover:text-white'
@@ -59,7 +72,7 @@ function SideLink({ to, label, icon: Icon }) {
     >
       {({ isActive }) => (
         <>
-          <Icon size={15} className={isActive ? 'text-blue-l' : 'text-tx3'} />
+          <Icon size={16} className={isActive ? 'text-blue-l' : 'text-tx3'} />
           {label}
         </>
       )}

@@ -1,145 +1,162 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import { Page, PageHeader, Pagination, Notice, StatusBadge, useDebounced, fmtNum } from '../components/ui'
 
-const STATUS_COLORS = {
-  discovered: 'bg-white/5 text-tx2',
-  qualified:  'bg-blue/15 text-blue-t',
-  contacted:  'bg-amber/15 text-amber',
-  replied:    'bg-green/15 text-green',
-  converted:  'bg-green/25 text-green',
-}
+const PER_PAGE = 25
 
-function EngagementBar({ rate = 0 }) {
-  const pct = Math.min(100, rate * 20) // 5% = 100%
-  const color = rate >= 3 ? '#10B981' : rate >= 1.5 ? '#2E44FF' : '#6E7385'
+function EngagementBar({ rate }) {
+  const r = Number(rate) || 0
+  const pct = Math.min(100, r * 20)
+  const color = r >= 3 ? '#10B981' : r >= 1.5 ? '#2E44FF' : '#8A8FA1'
   return (
     <div className="flex items-center gap-2">
       <div className="w-16 h-1.5 bg-white/8 rounded-full overflow-hidden">
-        <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: color }} />
+        <div className="h-full rounded-full" style={{ width: `${pct}%`, background: color }} />
       </div>
-      <span className="font-mono text-xs text-tx3">{rate?.toFixed(1)}%</span>
+      <span className="font-mono text-xs text-tx2 tabular-nums">{r.toFixed(1)}%</span>
+    </div>
+  )
+}
+
+function Handle({ c }) {
+  return (
+    <a
+      href={`https://instagram.com/${c.instagram_handle}`}
+      target="_blank" rel="noreferrer"
+      className="font-semibold text-white hover:text-blue-t transition-colors truncate"
+    >
+      @{c.instagram_handle}
+    </a>
+  )
+}
+
+function Stat({ label, value }) {
+  return (
+    <div className="min-w-0">
+      <p className="label text-[10px]">{label}</p>
+      <p className="font-mono text-sm text-tx tabular-nums truncate">{value}</p>
     </div>
   )
 }
 
 export default function Creators() {
-  const [creators, setCreators] = useState([])
-  const [loading,  setLoading]  = useState(true)
-  const [error, setError] = useState('')
-  const [search,   setSearch]   = useState('')
   const [params] = useSearchParams()
-  const [status,   setStatus]   = useState(params.get('status') || '')
-  const [page,     setPage]     = useState(1)
-  const [total,    setTotal]    = useState(0)
-  const PER_PAGE = 25
+  const [creators, setCreators] = useState([])
+  const [loading, setLoading]   = useState(true)
+  const [error, setError]       = useState('')
+  const [search, setSearch]     = useState('')
+  const [status, setStatus]     = useState(params.get('status') || '')
+  const [page, setPage]         = useState(1)
+  const [total, setTotal]       = useState(0)
+  const q = useDebounced(search)
 
-  const load = useCallback(() => {
+  useEffect(() => {
     setLoading(true)
     setError('')
-    api.creators({ search, status, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
+    api.creators({ search: q, status, limit: PER_PAGE, offset: (page - 1) * PER_PAGE })
       .then(d => { setCreators(d.data); setTotal(d.total) })
       .catch(e => setError(e.message))
       .finally(() => setLoading(false))
-  }, [search, status, page])
-
-  useEffect(() => { load() }, [load])
+  }, [q, status, page])
 
   const pages = Math.ceil(total / PER_PAGE)
 
   return (
-    <div className="p-8 max-w-7xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="label mb-1">Prospection</p>
-          <h1 className="text-2xl font-extrabold text-white tracking-tight">Créateurs</h1>
-        </div>
-        <span className="font-mono text-sm text-tx3">{total.toLocaleString('fr')} créateurs</span>
-      </div>
+    <Page>
+      <PageHeader
+        eyebrow="Prospection"
+        title="Créateurs"
+        right={<span className="font-mono text-sm text-tx3 tabular-nums">{total.toLocaleString('fr')} créateurs</span>}
+      />
 
-      <div className="flex gap-3 flex-wrap">
+      <div className="flex flex-col sm:flex-row gap-3">
         <input
-          className="input max-w-xs"
-          placeholder="Rechercher un créateur…"
+          className="input sm:max-w-xs"
+          type="search"
+          placeholder="Handle ou nom…"
           value={search}
           onChange={e => { setSearch(e.target.value); setPage(1) }}
         />
-        <select className="select w-44" value={status} onChange={e => { setStatus(e.target.value); setPage(1) }}>
+        <select className="select sm:w-48" value={status} onChange={e => { setStatus(e.target.value); setPage(1) }}>
           <option value="">Tous les statuts</option>
           <option value="discovered">Découverts</option>
           <option value="qualified">Qualifiés</option>
           <option value="contacted">Contactés</option>
           <option value="replied">Répondus</option>
+          <option value="registered">Inscrits</option>
         </select>
       </div>
 
-      {error && <p className="text-sm text-red">{error}</p>}
-
-      <div className="card overflow-hidden">
-        <table className="w-full">
-          <thead>
-            <tr className="bg-s2">
-              <th className="table-th">Handle</th>
-              <th className="table-th">Niche</th>
-              <th className="table-th">Followers</th>
-              <th className="table-th">Engagement</th>
-              <th className="table-th">Vues moy.</th>
-              <th className="table-th">Partenariats</th>
-              <th className="table-th">Statut</th>
-              <th className="table-th">Email</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={8} className="table-td text-center text-tx3 py-16">Chargement…</td></tr>
-            ) : creators.length === 0 ? (
-              <tr><td colSpan={8} className="table-td text-center text-tx3 py-16">Aucun résultat</td></tr>
-            ) : creators.map(c => (
-              <tr key={c.id} className="hover:bg-white/[0.02] transition-colors">
-                <td className="table-td">
-                  <a
-                    href={`https://instagram.com/${c.instagram_handle}`}
-                    target="_blank" rel="noreferrer"
-                    className="font-semibold text-white hover:text-blue-t transition-colors"
-                  >
-                    @{c.instagram_handle}
-                  </a>
-                </td>
-                <td className="table-td text-tx2">{c.niche || '—'}</td>
-                <td className="table-td font-mono text-sm">{fmtNum(c.followers)}</td>
-                <td className="table-td"><EngagementBar rate={c.engagement_rate} /></td>
-                <td className="table-td font-mono text-sm text-tx3">{fmtNum(c.avg_views)}</td>
-                <td className="table-td font-mono text-sm">{c.partenariats_count ?? 0}</td>
-                <td className="table-td">
-                  <span className={`badge ${STATUS_COLORS[c.status] || 'bg-white/5 text-tx3'}`}>
-                    {c.status}
-                  </span>
-                </td>
-                <td className="table-td text-xs">
-                  {c.email
-                    ? <span className="text-green font-mono">{c.email}</span>
-                    : <span className="text-tx3">—</span>}
-                </td>
-              </tr>
+      {error ? (
+        <Notice tone="error">{error}</Notice>
+      ) : loading ? (
+        <Notice>Chargement…</Notice>
+      ) : creators.length === 0 ? (
+        <Notice>Aucun créateur{search || status ? ' pour ces filtres' : ' pour l’instant'}</Notice>
+      ) : (
+        <>
+          {/* Mobile : cartes */}
+          <ul className="md:hidden space-y-3">
+            {creators.map(c => (
+              <li key={c.id} className="card p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex flex-col">
+                    <Handle c={c} />
+                    <span className="text-xs text-tx3 truncate">{c.niche || 'Niche inconnue'}</span>
+                  </div>
+                  <StatusBadge status={c.status} />
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <Stat label="Followers" value={fmtNum(c.followers)} />
+                  <Stat label="Vues moy." value={fmtNum(c.avg_views)} />
+                  <Stat label="Partenariats" value={c.partenariats_count ?? 0} />
+                </div>
+                <div className="flex items-center justify-between gap-3 border-t border-white/5 pt-3">
+                  <EngagementBar rate={c.engagement_rate} />
+                  {c.email && <a href={`mailto:${c.email}`} className="font-mono text-xs text-green truncate">{c.email}</a>}
+                </div>
+              </li>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </ul>
 
-      {pages > 1 && (
-        <div className="flex items-center gap-2 justify-center">
-          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => setPage(p => Math.max(1, p-1))} disabled={page === 1}>← Préc.</button>
-          <span className="font-mono text-xs text-tx3">{page} / {pages}</span>
-          <button className="btn-ghost py-1.5 px-3 text-xs" onClick={() => setPage(p => Math.min(pages, p+1))} disabled={page === pages}>Suiv. →</button>
-        </div>
+          {/* Desktop : tableau */}
+          <div className="hidden md:block card overflow-x-auto">
+            <table className="w-full min-w-[900px]">
+              <thead>
+                <tr className="bg-s2">
+                  <th className="table-th">Créateur</th>
+                  <th className="table-th">Followers</th>
+                  <th className="table-th">Engagement</th>
+                  <th className="table-th">Vues moy.</th>
+                  <th className="table-th">Partenariats</th>
+                  <th className="table-th">Statut</th>
+                  <th className="table-th">Email</th>
+                </tr>
+              </thead>
+              <tbody>
+                {creators.map(c => (
+                  <tr key={c.id} className="hover:bg-white/[0.03] transition-colors">
+                    <td className="table-td">
+                      <div className="flex flex-col"><Handle c={c} /><span className="text-xs text-tx3">{c.niche || '—'}</span></div>
+                    </td>
+                    <td className="table-td font-mono tabular-nums">{fmtNum(c.followers)}</td>
+                    <td className="table-td"><EngagementBar rate={c.engagement_rate} /></td>
+                    <td className="table-td font-mono tabular-nums">{fmtNum(c.avg_views)}</td>
+                    <td className="table-td font-mono tabular-nums">{c.partenariats_count ?? 0}</td>
+                    <td className="table-td"><StatusBadge status={c.status} /></td>
+                    <td className="table-td text-xs">
+                      {c.email ? <span className="text-green font-mono">{c.email}</span> : <span className="text-tx3">—</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
-    </div>
-  )
-}
 
-function fmtNum(n) {
-  if (!n) return '—'
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
-  if (n >= 1_000)     return (n / 1_000).toFixed(0) + 'k'
-  return String(n)
+      <Pagination page={page} pages={pages} onChange={setPage} />
+    </Page>
+  )
 }

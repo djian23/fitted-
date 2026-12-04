@@ -11,7 +11,7 @@ export default {
         line:  'rgba(255,255,255,0.08)',
         tx:    '#F4F5F8',
         tx2:   '#A3A7B4',
-        tx3:   '#6E7385',
+        tx3:   '#8A8FA1',
         blue:  '#2E44FF',
         'blue-h': '#4256FF',
         'blue-l': '#8D99FF',

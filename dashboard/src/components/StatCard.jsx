@@ -1,9 +1,9 @@
 export default function StatCard({ label, value, sub, trend, accent = false }) {
   return (
-    <div className="bg-s1 border border-white/8 rounded-r p-5 flex flex-col gap-2">
-      <p className="label">{label}</p>
+    <div className="bg-s1 border border-white/8 rounded-r p-4 sm:p-5 flex flex-col gap-1.5 sm:gap-2 min-w-0">
+      <p className="label text-[10px] sm:text-xs leading-snug">{label}</p>
       <div className="flex items-end gap-2 mt-1">
-        <span className={`text-3xl font-extrabold tracking-tight ${accent ? 'text-blue-t' : 'text-white'}`}>
+        <span className={`text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums ${accent ? 'text-blue-t' : 'text-white'}`}>
           {value ?? '—'}
         </span>
         {trend != null && (

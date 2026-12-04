@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Routes, Route } from 'react-router-dom'
 import { api, auth } from './api'
-import Sidebar from './components/Sidebar'
+import Sidebar, { Logo } from './components/Sidebar'
 import Dashboard from './pages/Dashboard'
 import Brands from './pages/Brands'
 import Creators from './pages/Creators'
@@ -11,6 +11,7 @@ import Jobs from './pages/Jobs'
 
 export default function App() {
   const [authed, setAuthed] = useState(Boolean(auth.get()))
+  const [menuOpen, setMenuOpen] = useState(false)
 
   useEffect(() => {
     const onLogout = () => setAuthed(false)
@@ -21,9 +22,16 @@ export default function App() {
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   return (
-    <div className="flex min-h-screen bg-bg">
-      <Sidebar />
-      <main className="flex-1 overflow-y-auto">
+    <div className="md:flex min-h-screen bg-bg">
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between px-4 h-14 bg-bg/80 backdrop-blur border-b border-white/8">
+        <Logo />
+        <button onClick={() => setMenuOpen(true)} className="p-2 -mr-2 text-tx2 hover:text-white" aria-label="Ouvrir le menu">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </header>
+      {menuOpen && <div className="md:hidden fixed inset-0 z-30 bg-black/60" onClick={() => setMenuOpen(false)} />}
+      <Sidebar open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <main className="flex-1 min-w-0">
         <Routes>
           <Route path="/"          element={<Dashboard />} />
           <Route path="/brands"    element={<Brands />} />
