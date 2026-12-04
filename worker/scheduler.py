@@ -84,17 +84,25 @@ def _contract_mails():
 
 
 def _heartbeat():
-    """Dit au dashboard que le worker tourne et quelles clés il voit."""
+    """Dit au dashboard que le worker tourne, quelles clés il voit et comment il répartit l'IA gratuite."""
     from database import get_key, set_setting
+    import llm
     import vault
     from outreach.mailer import load_config
+    llm_keys = {k for p in llm.PROVIDERS.values() for k in (p.key, *p.extra_keys) if k}
+    try:
+        llm_info = llm.describe()
+    except Exception:
+        logger.exception("État de l'IA illisible")
+        llm_info = {}
     set_setting("worker_status", {
         "seen_at": datetime.now(timezone.utc).isoformat(),
         "secrets_key": vault.available(),
         "mail": bool(load_config()),
         "keys": {k: bool(get_key(k)) for k in
                  ("hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username",
-                  "openrouter_api_key")},
+                  *sorted(llm_keys))},
+        "llm": llm_info,
     }, {})
 
 

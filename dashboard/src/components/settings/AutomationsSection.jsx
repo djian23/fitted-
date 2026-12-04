@@ -28,7 +28,7 @@ const TASKS = [
   {
     id: 'analyse_ia', name: 'Analyse IA des prospects', needsLlm: true,
     when: 'Toutes les 20 min, tous les jours',
-    what: 'Fait lire 30 fiches à une IA gratuite (OpenRouter) : avis sur 100, raison en une phrase, première phrase de message personnalisée et domaine deviné s’il manque. Quand un modèle gratuit atteint sa limite, le robot passe tout seul au suivant. Seules les infos publiques de la fiche sont envoyées (jamais d’email ni de téléphone).',
+    what: 'Fait lire 30 fiches à une IA gratuite (Groq, Gemini, Cloudflare, OpenRouter… selon les services branchés) : avis sur 100, raison en une phrase, première phrase de message personnalisée et domaine deviné s’il manque. Quand un modèle ou un service atteint sa limite, le robot passe tout seul au suivant. Seules les infos publiques de la fiche sont envoyées (jamais d’email ni de téléphone).',
   },
   {
     id: 'recurring_searches', name: 'Recherches récurrentes',
@@ -51,6 +51,8 @@ const plain = (msg = '') => msg
 export default function AutomationsSection({ settings }) {
   const { worker, mail } = settings
   const mailReady = mail.connected || worker.mail
+  // L'analyse IA tourne dès qu'un service d'IA gratuite est branché (clé, ou accès sans clé activé).
+  const llmReady = settings.llm?.providers ? settings.llm.active > 0 : Boolean(settings.integrations?.openrouter_api_key)
   const [runs, setRuns] = useState(null)
   const [error, setError] = useState('')
   const [starting, setStarting] = useState('')
@@ -131,7 +133,7 @@ export default function AutomationsSection({ settings }) {
                   <span>{t.when}</span>
                 </p>
                 {t.needsMail && !mailReady && <p className="text-xs text-amber">Ne fait rien tant qu’aucune boîte mail n’est connectée.</p>}
-                {t.needsLlm && !settings.integrations?.openrouter_api_key && <p className="text-xs text-amber">Ne fait rien tant que la clé OpenRouter n’est pas enregistrée (Outils de recherche).</p>}
+                {t.needsLlm && !llmReady && <p className="text-xs text-amber">Ne fait rien tant qu’aucune IA gratuite n’est branchée (Outils de recherche, rubrique « IA gratuites »).</p>}
               </div>
               <div className="md:w-60 shrink-0 space-y-2.5 md:text-right">
                 <div className="text-xs text-tx3 space-y-1.5">

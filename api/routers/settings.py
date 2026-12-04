@@ -23,7 +23,22 @@ router = APIRouter()
 public_router = APIRouter()          # retour OAuth Google : appelé par le navigateur, sans clé admin
 
 INTEGRATION_KEYS = ["hiker_api_key", "outscraper_api_key", "meta_access_token", "instagram_username", "instagram_password",
-                    "openrouter_api_key"]
+                    "openrouter_api_key", "groq_api_key", "gemini_api_key", "cloudflare_api_token", "cloudflare_account_id",
+                    "sambanova_api_key", "nvidia_api_key", "zai_api_key"]
+
+# Fournisseurs d'IA gratuite : copie légère de PROVIDERS (worker/llm.py), pour l'affichage quand le robot
+# n'a encore rien publié. Le robot reste la référence (budget et modèles publiés par son heartbeat).
+LLM_PROVIDERS = {
+    "groq":       {"keys": ["groq_api_key"], "budget": 240, "trains": False},
+    "gemini":     {"keys": ["gemini_api_key"], "budget": 250, "trains": False},
+    "cloudflare": {"keys": ["cloudflare_api_token", "cloudflare_account_id"], "budget": 150, "trains": False},
+    "ovhcloud":   {"keys": [], "budget": 200, "trains": False},          # accès anonyme, à activer
+    "sambanova":  {"keys": ["sambanova_api_key"], "budget": 40, "trains": False},
+    "nvidia":     {"keys": ["nvidia_api_key"], "budget": 300, "trains": True},
+    "zai":        {"keys": ["zai_api_key"], "budget": 200, "trains": True},
+    "openrouter": {"keys": ["openrouter_api_key"], "budget": 45, "trains": True},
+}
+LLM_DEFAULT_ORDER = ["groq", "gemini", "cloudflare", "ovhcloud", "sambanova", "nvidia", "zai", "openrouter"]
 SCOPES = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly"
 SMTP_BLOCKED = ("Connexion au serveur d'envoi impossible. Railway bloque le SMTP sortant hors offre Pro : "
                 "utilise la connexion Google, ou passe le projet en Pro.")
@@ -42,6 +57,13 @@ class MailPrefs(BaseModel):
     from_name: str = Field("Fitted", max_length=80)
     signature: str = Field("", max_length=1000)
     daily_limit: int = Field(40, ge=1, le=300)
+
+
+class LlmPrefs(BaseModel):
+    order: Optional[list[str]] = Field(None, max_length=20)
+    exclude_training: Optional[bool] = None
+    keyless: Optional[list[str]] = Field(None, max_length=20)
+    budgets: Optional[dict[str, int]] = None
 
 
 class GoogleApp(BaseModel):
@@ -124,7 +146,6 @@ def get_settings(request: Request):
     if seen:
         online = (datetime.now(timezone.utc) - datetime.fromisoformat(seen)).total_seconds() < 180
     worker_keys = worker.get("keys") or {}
-    llm, _ = get_setting("llm_state")
     now = datetime.now(timezone.utc).isoformat()
 
     def pause(key):
@@ -148,12 +169,79 @@ def get_settings(request: Request):
         "integrations": {k: bool(keys.get(k) or worker_keys.get(k)) for k in INTEGRATION_KEYS},
         "pauses": {"mail": pause("mail_health"), "dm": pause("dm_health")},
         "worker": {"online": online, "seen_at": seen, "mail": worker.get("mail", False)},
-        "llm": {"models": llm.get("models", 0), "budget": int(os.environ.get("LLM_DAILY_REQUESTS", "45")),
-                "requests_today": llm.get("requests", 0) if llm.get("day") == now[:10] else 0, "calls_today": llm.get("calls", 0) if llm.get("day") == now[:10] else 0,
-                "cooling": sorted(m for m, until in (llm.get("cooldown") or {}).items() if until > now),
-                "paused_until": llm.get("paused_until") if llm.get("paused_until", "") > now else None,
-                "last_model": llm.get("last_model"), "last_ok_at": llm.get("last_ok_at"), "last_error": llm.get("last_error")},
+        "llm": llm_block(keys, worker_keys, worker, now),
     }
+
+
+def llm_prefs() -> dict:
+    p, _ = get_setting("llm_prefs")
+    return {"order": [i for i in (p.get("order") or []) if i in LLM_PROVIDERS],
+            "exclude_training": bool(p.get("exclude_training")),
+            "keyless": [i for i in (p.get("keyless") or []) if i in LLM_PROVIDERS],
+            "budgets": {k: int(v) for k, v in (p.get("budgets") or {}).items() if k in LLM_PROVIDERS}}
+
+
+def llm_block(keys: dict, worker_keys: dict, worker: dict, now: str) -> dict:
+    """État de l'IA gratuite, fournisseur par fournisseur, dans l'ordre où le robot les essaie."""
+    state, _ = get_setting("llm_state")
+    prefs = llm_prefs()
+    published = (worker.get("llm") or {}).get("providers") or {}
+    today = state.get("day") == now[:10]
+    # Ancien format (OpenRouter seul, tout à la racine) : repris comme l'état d'OpenRouter.
+    pstates = state.get("providers") if "providers" in state else ({"openrouter": state} if state else {})
+    ids = prefs["order"] + [i for i in LLM_DEFAULT_ORDER if i not in prefs["order"]]
+    ids = sorted(ids, key=lambda i: LLM_PROVIDERS[i]["trains"])
+    providers = []
+    for pid in ids:
+        meta, pub, ps = LLM_PROVIDERS[pid], published.get(pid) or {}, pstates.get(pid) or {}
+        have = [bool(keys.get(k) or worker_keys.get(k)) for k in meta["keys"]]
+        configured = pid in prefs["keyless"] if not meta["keys"] else all(have)
+        budget = prefs["budgets"][pid] if pid in prefs["budgets"] else pub.get("budget") or (
+            int(os.environ.get("LLM_DAILY_REQUESTS", "45")) if pid == "openrouter" else meta["budget"])
+        providers.append({
+            "id": pid, "configured": configured, "partial": any(have) and not all(have), "keyless": not meta["keys"],
+            "trains": meta["trains"], "excluded": prefs["exclude_training"] and meta["trains"],
+            "budget": budget, "models": ps.get("model_list") or pub.get("models") or [],
+            "models_count": ps.get("models") or len(pub.get("models") or []),
+            "requests_today": ps.get("requests", 0) if today else 0, "calls_today": ps.get("calls", 0) if today else 0,
+            "cooling": sorted(m for m, until in (ps.get("cooldown") or {}).items() if until > now),
+            "paused_until": ps.get("paused_until") if (ps.get("paused_until") or "") > now else None,
+            "last_model": ps.get("last_model"), "last_ok_at": ps.get("last_ok_at"), "last_error": ps.get("last_error"),
+        })
+    active = [p for p in providers if p["configured"] and not p["excluded"]]
+    return {
+        "providers": providers, "order": ids, "exclude_training": prefs["exclude_training"], "keyless": prefs["keyless"],
+        "active": len(active), "budget": sum(p["budget"] for p in active),
+        "models": sum(p["models_count"] for p in active),
+        "requests_today": sum(p["requests_today"] for p in providers),
+        "calls_today": sum(p["calls_today"] for p in providers),
+        "cooling": [f"{p['id']}:{m}" for p in active for m in p["cooling"]],
+        "paused_until": state.get("paused_until") if (state.get("paused_until") or "") > now else None,
+        "last_model": state.get("last_model"), "last_provider": state.get("last_provider"),
+        "last_ok_at": state.get("last_ok_at"), "last_error": state.get("last_error"),
+    }
+
+
+@router.put("/llm")
+def save_llm_prefs(body: LlmPrefs):
+    """Ordre des fournisseurs, exclusion de ceux qui entraînent sur les données, accès anonymes, budgets."""
+    current, _ = get_setting("llm_prefs")
+    data = body.model_dump(exclude_none=True)
+    for k in ("order", "keyless"):
+        if k in data:
+            unknown = [i for i in data[k] if i not in LLM_PROVIDERS]
+            if unknown:
+                raise HTTPException(400, f"Fournisseur inconnu : {', '.join(unknown)}")
+            data[k] = list(dict.fromkeys(data[k]))
+    if "keyless" in data and any(LLM_PROVIDERS[i]["keys"] for i in data["keyless"]):
+        raise HTTPException(400, "Ce fournisseur demande une clé")
+    if "budgets" in data:
+        bad = [k for k, v in data["budgets"].items() if k not in LLM_PROVIDERS or not 0 <= v <= 100000]
+        if bad:
+            raise HTTPException(400, f"Budget invalide : {', '.join(bad)}")
+        data["budgets"] = {**(current.get("budgets") or {}), **data["budgets"]}
+    set_setting("llm_prefs", {**current, **data}, {})
+    return {"ok": True, **llm_prefs()}
 
 
 @router.put("/mail/smtp")

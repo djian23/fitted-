@@ -121,6 +121,7 @@ export const api = {
   saveGoogleApp:    (data) => put('/api/settings/google', data),
   googleUrl:        () => req('/api/settings/google/url'),
   saveIntegrations: (data) => put('/api/settings/integrations', data),
+  saveLlm:          (data) => put('/api/settings/llm', data),
   jobs:             () => req('/api/jobs'),
   triggerJob:       (job) => post(`/api/jobs/${job}`),
 
