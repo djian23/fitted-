@@ -9,6 +9,15 @@ from routers import brands, creators, messages, pipeline, stats, webhooks
 
 app = FastAPI(title="Fitted Prospection API", version="1.0.0")
 
+
+@app.on_event("startup")
+def apply_schema():
+    from pathlib import Path
+    from db import cursor
+    sql = (Path(__file__).parent / "schema.sql").read_text()
+    with cursor() as cur:
+        cur.execute(sql)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

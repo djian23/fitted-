@@ -24,6 +24,9 @@ export default {
         sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'monospace'],
       },
+      opacity: {
+        8: '0.08',
+      },
       borderRadius: {
         'r':  '16px',
         'r2': '20px',
