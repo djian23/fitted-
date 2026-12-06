@@ -61,18 +61,30 @@ def deals(win: Optional[dict] = None) -> dict:
     return {k: (round(float(v)) if v is not None else 0) for k, v in row.items()}
 
 
-def email_stats(where: str, params: list) -> dict:
-    """Retours par rapport aux emails envoyés. Un prospect compte une fois, avec sa dernière réponse."""
+CHANNELS = ("email", "linkedin", "instagram_dm", "tiktok_dm", "whatsapp")
+
+
+def email_stats(where: str, params: list, channel: str | None = "email") -> dict:
+    """Retours par rapport aux messages envoyés sur un canal (l'email par défaut ; None = tous les canaux). Un prospect
+    compte une fois, avec sa dernière réponse sur ce canal. TikTok n'a pas d'API de messages : la réponse se lit dans
+    l'appli, et le CRM la connaît par le statut du créateur (« a répondu » ou « inscrit »)."""
+    assert channel is None or channel in CHANNELS
+    typ = f"type = '{channel}'" if channel else f"type IN {CHANNELS}"
+    if channel == "tiktok_dm":
+        replies = f"""SELECT DISTINCT s.pid, CASE WHEN c.status = 'registered' THEN 'positive' ELSE 'neutral' END AS sentiment
+            FROM sent s JOIN creators c ON c.id = s.pid WHERE c.status IN ('replied', 'registered')"""
+        args = params
+    else:
+        replies = f"""SELECT DISTINCT ON (COALESCE(brand_id, creator_id)) COALESCE(brand_id, creator_id) AS pid, sentiment
+            FROM messages m
+            WHERE direction = 'inbound' AND {typ} AND sentiment IN {REPLIED} AND {where}
+            ORDER BY COALESCE(brand_id, creator_id), created_at DESC"""
+        args = params * 2
     row = fetchone(f"""
         WITH sent AS (
             SELECT COALESCE(brand_id, creator_id) AS pid, status FROM messages m
-            WHERE direction = 'outbound' AND type = 'email' AND status IN ('sent', 'bounced') AND {where}
-        ), replies AS (
-            SELECT DISTINCT ON (COALESCE(brand_id, creator_id)) COALESCE(brand_id, creator_id) AS pid, sentiment
-            FROM messages m
-            WHERE direction = 'inbound' AND type = 'email' AND sentiment IN {REPLIED} AND {where}
-            ORDER BY COALESCE(brand_id, creator_id), created_at DESC
-        )
+            WHERE direction = 'outbound' AND {typ} AND status IN ('sent', 'bounced') AND {where}
+        ), replies AS ({replies})
         SELECT (SELECT COUNT(*) FROM sent) AS sent,
                (SELECT COUNT(DISTINCT pid) FROM sent) AS contacted,
                (SELECT COUNT(*) FROM sent WHERE status = 'bounced') AS bounced,
@@ -80,7 +92,7 @@ def email_stats(where: str, params: list) -> dict:
                (SELECT COUNT(*) FROM replies WHERE sentiment = 'positive') AS positive,
                (SELECT COUNT(*) FROM replies WHERE sentiment = 'negative') AS negative,
                (SELECT COUNT(*) FROM replies WHERE sentiment = 'neutral') AS neutral
-        """, params * 2)
+        """, args)
     contacted = row["contacted"] or 0
     pct = lambda n: round(n / contacted * 100, 1) if contacted else 0
     return {**row, "reply_rate": pct(row["replied"]), "positive_rate": pct(row["positive"]),
@@ -137,7 +149,7 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
 
     by_sequence = []
     for s in fetchall("SELECT id, nom, canal, target_type, active FROM sequences ORDER BY created_at DESC LIMIT 20"):
-        st = email_stats(f"m.sequence_id = %s AND {period}", [str(s["id"])] + params)
+        st = email_stats(f"m.sequence_id = %s AND {period}", [str(s["id"])] + params, None)   # tous canaux : une séquence peut mêler LinkedIn et email
         if st["sent"]:
             by_sequence.append({**s, **st})
 
@@ -171,6 +183,8 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
         "days": days, **extra,
         "brands": brands, "creators": creators,
         "email": email_stats(period, params),
+        # le même bilan pour chaque canal de prospection (envoyés, prospects joints, réponses)
+        "channels": [{"channel": c, **email_stats(period, params, c)} for c in CHANNELS],
         # DMs : Instagram (robot) et TikTok (envoyés à la main depuis l'appli, puis notés dans le CRM)
         "dms_sent": count(f"SELECT COUNT(*) FROM messages m WHERE direction = 'outbound' AND type IN ('instagram_dm', 'tiktok_dm') "
                           f"AND {period}", params),
@@ -190,8 +204,8 @@ def get_stats(days: int = Query(30, ge=0, le=365), period_kind: Optional[Period]
 
 
 TOOLS = {"instagram_createurs": "Instagram · créateurs", "tiktok_createurs": "TikTok · créateurs", "instagram": "Instagram · marques",
-         "google_maps": "Google Maps", "meta_ads": "Meta Ad Library", "registre": "Registre des sociétés",
-         "manuel": "Ajout manuel"}
+         "linkedin": "LinkedIn · marques", "google_maps": "Google Maps", "meta_ads": "Meta Ad Library",
+         "registre": "Registre des sociétés", "formulaire": "Formulaire", "manuel": "Ajout manuel"}
 UNION = """
     SELECT created_at, COALESCE(source, 'manuel') AS tool, status,
            COALESCE(email_decideur, email_contact) IS NOT NULL AS has_email FROM brands

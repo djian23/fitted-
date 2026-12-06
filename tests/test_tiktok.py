@@ -394,6 +394,12 @@ def test_bouton_tiktok(c):
     assert "Profil TikTok ouvert" in acts and "Message TikTok copié" in acts
     st = c.get("/api/stats").json()
     assert st["dms_sent"] == 1 and st["tiktok_sent"] == 1 and st["sent_today"] == 0     # hors quota du robot
+    tt = next(x for x in st["channels"] if x["channel"] == "tiktok_dm")
+    assert (tt["sent"], tt["contacted"], tt["replied"]) == (1, 1, 0)
+    execute("UPDATE creators SET status = 'registered' WHERE id = %s", [p["id"]])   # réponse lue dans l'appli
+    tt = next(x for x in c.get("/api/stats").json()["channels"] if x["channel"] == "tiktok_dm")
+    assert (tt["replied"], tt["positive"], tt["reply_rate"]) == (1, 1, 100.0)
+    assert next(x for x in c.get("/api/stats").json()["channels"] if x["channel"] == "email")["sent"] == 0
     conv = c.get("/api/conversations?channel=tiktok_dm").json()
     assert conv["data"][0]["name"] == "@mila.tt · TikTok"
     # brand : pas de route TikTok ; créateur sans TikTok : refus ; exclu : refus

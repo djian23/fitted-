@@ -12,7 +12,7 @@ const SEQ_STATUS = {
   stopped:   { label: 'Arrêtée',   cls: 'bg-white/5 text-tx3' },
   failed:    { label: 'Échec',     cls: 'bg-red/15 text-red' },
 }
-const CANAL = { email: 'Email', instagram_dm: 'DM Instagram', tiktok_dm: 'DM TikTok', whatsapp: 'WhatsApp' }
+const CANAL = { email: 'Email', linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', tiktok_dm: 'DM TikTok', whatsapp: 'WhatsApp' }
 
 function SequenceRow({ s }) {
   const [confirm, setConfirm] = useState(false)

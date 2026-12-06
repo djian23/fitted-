@@ -367,6 +367,26 @@ def seed(cur):
             created_at=ago(max(0, 13 - i * 2)), started_at=ago(max(0, 13 - i * 2)),
             finished_at=ago(max(0, 13 - i * 2)) + timedelta(minutes=4))))
 
+    # Recherches sur les autres outils : LinkedIn (décideurs), Meta Ad Library, Instagram marques, TikTok
+    for t, d, srcs, opts, det, found, new, days in [
+        ("brand", "mode", ["linkedin"], {"effectif": ["11-50", "51-200"], "decideurs": True},
+         {"linkedin": {"checked": 46, "found": 18, "new": 15, "excluded": 1, "decideurs": 21}}, 18, 15, 3),
+        ("brand", "beaute", ["meta_ads"], {}, {"meta_ads": {"found": 16, "new": 12}}, 16, 12, 5),
+        ("brand", "maison", ["instagram", "linkedin"], {"effectif": ["1-10", "11-50"], "decideurs": True},
+         {"instagram": {"found": 11, "new": 8}, "linkedin": {"checked": 30, "found": 9, "new": 7, "excluded": 0,
+                                                             "decideurs": 8}}, 20, 15, 8),
+        ("creator", "beaute", ["tiktok", "instagram"], {"pays": "FR", "actif_jours": 30},
+         {"instagram": {"found": 10, "new": 8}, "tiktok": {"checked": 41, "found": 14, "new": 11, "fusionnes": 2,
+                                                         "candidats": 70, "resultats_apify": 290, "cout_usd": 1.12,
+                                                         "hashtags": ["skincareroutine", "makeupfrance"]}}, 24, 19, 1),
+    ]:
+        searches.append(ins("searches", dict(
+            target=t, domaine=d, keywords=[], ville="Paris" if t == "brand" else None, sources=srcs,
+            followers_min=5000 if t == "creator" else None, followers_max=100000 if t == "creator" else None,
+            max_results=30, recurrente=srcs == ["linkedin"], status="done", checked_count=found * 3, found_count=found,
+            new_count=new, details=det, options=opts, created_at=ago(days), started_at=ago(days),
+            finished_at=ago(days) + timedelta(minutes=6))))
+
     bst = ["discovered"] * 7 + ["qualified"] * 9 + ["contacted"] * 8 + ["replied"] * 3 + ["meeting"] * 2 + ["signed"] * 2 + ["lost"]
     brands = []
     for i, (nom, dom) in enumerate(BRANDS):
@@ -400,7 +420,7 @@ def seed(cur):
                         "Commerce local sans boutique en ligne : potentiel plus faible.", None][i % 4],
             accroche_ia=HOOKS_B[i % 3].format(nom=nom, dom=LABEL[dom], ville=VILLES[i % 7]) if i % 4 != 3 else None,
             analysed_at=ago(1) if i % 4 != 3 else None,
-            search_id=searches[0] if i % 3 == 0 else (searches[2] if i % 3 == 1 else None),
+            search_id=searches[8] if src == "meta_ads" else searches[0] if i % 3 == 0 else (searches[2] if i % 3 == 1 else None),
             montant_estime=[2400, 4500, 8000, 12000][i % 4] if st in ("replied", "meeting", "signed") else None,
             commission_pct=20 if st in ("replied", "meeting", "signed") else None,
             signature_prevue=date.today() + timedelta(days=10 + i) if st in ("replied", "meeting") else None,
@@ -444,43 +464,59 @@ def seed(cur):
                                   auto_enroll=True, auto_domaine="mode", auto_score_min=50, steps=BRAND_STEPS))
     seq_c = ins("sequences", dict(nom="Créateurs beauté · invitation", target_type="creator", canal="email", active=True,
                                   auto_enroll=False, auto_domaine=None, auto_score_min=50, steps=CREATOR_STEPS))
-    ins("sequences", dict(nom="Créateurs · DM Instagram", target_type="creator", canal="instagram_dm", active=False,
+    seq_dm = ins("sequences", dict(nom="Créateurs · DM Instagram", target_type="creator", canal="instagram_dm", active=True,
                           auto_enroll=False, auto_domaine=None, auto_score_min=60,
-                          steps=[dict(subject="", delay_days=0, body="Bonjour {prenom} ! {accroche}. On aimerait te proposer des collabs via Fitted.")]))
+                          steps=[dict(subject="", delay_days=0, body="Bonjour {prenom} ! {accroche}. On aimerait te proposer des collabs via Fitted."),
+                                 dict(subject="", delay_days=4, body="Je me permets de te relancer {prenom} : l'inscription est gratuite, je t'envoie le lien ?")]))
 
     replies = [("positive", "Bonjour, merci pour votre message. Le sujet nous intéresse, pouvez-vous m'appeler jeudi matin ?"),
                ("negative", "Bonjour, nous ne sommes pas intéressés pour le moment. Merci de ne plus nous relancer."),
                ("neutral", "Bonjour, pouvez-vous m'en dire plus sur vos tarifs ?"),
                ("auto", "Je suis absente jusqu'au 12. Je répondrai à mon retour.")]
 
-    def msg(key, pid, seq, step, days, direction="outbound", status="sent", sentiment=None, subject=None, body=None, error=None):
-        ins("messages", {key: pid, "type": "email", "direction": direction, "sequence_id": seq, "step": step,
-                         "subject": subject or "Des créateurs vérifiés pour vous",
+    dm_replies = {"positive": "Coucou ! Oui ça m'intéresse, tu peux m'envoyer le lien ?",
+                  "negative": "Merci mais je ne fais pas de collab en ce moment.",
+                  "neutral": "Hello, c'est rémunéré comment ?", "auto": "Merci pour ton message, je reviens vers toi vite !"}
+
+    def msg(key, pid, seq, step, days, direction="outbound", status="sent", sentiment=None, subject=None, body=None, error=None,
+            typ="email"):
+        email = typ == "email"
+        if not email and body is None:
+            body = dm_replies.get(sentiment) if direction == "inbound" else (
+                "Bonjour ! Ton contenu est top. On aimerait te proposer des collabs rémunérées via Fitted." if step == 1
+                else "Je me permets de te relancer : l'inscription est gratuite, je t'envoie le lien ?")
+        ins("messages", {key: pid, "type": typ, "direction": direction, "sequence_id": seq, "step": step,
+                         "subject": (subject or "Des créateurs vérifiés pour vous") if email else None,
                          "body": body or "Bonjour,\n\nFitted met en relation les marques avec des micro-influenceurs vérifiés…",
                          "status": status, "sentiment": sentiment, "error": error, "sent_at": ago(days, 2),
-                         "created_at": ago(days, 2), "to_email": "contact@exemple.example", "from_email": "equipe@fitted.example"})
+                         "created_at": ago(days, 2), "to_email": "contact@exemple.example" if email else None,
+                         "from_email": "equipe@fitted.example" if email else None,
+                         "account_id": "demo-instagram" if typ == "instagram_dm" else None})
 
     k = 0
     for kind, plist, seq in (("brand", brands, seq_b), ("creator", creators, seq_c)):
         key = "brand_id" if kind == "brand" else "creator_id"
         for i, p in enumerate(plist):
+            # un créateur sur trois est contacté par DM Instagram plutôt que par email
+            dm = kind == "creator" and i % 3 == 1
+            sq, typ = (seq_dm, "instagram_dm") if dm else (seq, "email")
             if p["st"] in ("discovered", "qualified"):
                 if p["st"] == "qualified" and i % 3 == 0:
-                    ins("prospect_sequences", {"sequence_id": seq, key: p["id"], "current_step": 0, "status": "active",
+                    ins("prospect_sequences", {"sequence_id": sq, key: p["id"], "current_step": 0, "status": "active",
                                                "next_send_at": now + timedelta(hours=3)})
                 continue
             d = 1 + i % 12
-            msg(key, p["id"], seq, 1, d)
+            msg(key, p["id"], sq, 1, d, typ=typ)
             ps_status = "active" if p["st"] == "contacted" else "replied"
-            ins("prospect_sequences", {"sequence_id": seq, key: p["id"], "current_step": 1, "status": ps_status,
+            ins("prospect_sequences", {"sequence_id": sq, key: p["id"], "current_step": 1, "status": ps_status,
                                        "next_send_at": now + timedelta(days=2) if ps_status == "active" else None})
             if p["st"] == "contacted" and i % 2:
-                msg(key, p["id"], seq, 2, max(0, d - 4), subject="Re: Des créateurs vérifiés pour vous")
+                msg(key, p["id"], sq, 2, max(0, d - 4), subject="Re: Des créateurs vérifiés pour vous", typ=typ)
             if p["st"] != "contacted":
                 sent, body = replies[k % 4] if p["st"] == "replied" else (("negative", replies[1][1]) if p["st"] == "lost" else replies[0])
                 k += 1
-                msg(key, p["id"], seq, None, max(0, d - 1), direction="inbound", status="received", sentiment=sent,
-                    subject="Re: Des créateurs vérifiés pour vous", body=body)
+                msg(key, p["id"], sq, None, max(0, d - 1), direction="inbound", status="received", sentiment=sent,
+                    subject="Re: Des créateurs vérifiés pour vous", body=None if dm else body, typ=typ)
                 ins("activities", {key: p["id"], "type": "status", "body": "Statut : contacté → " + p["st"],
                                    "created_at": ago(max(0, d - 1))})
                 if sent in ("positive", "neutral") and p["st"] == "replied":
@@ -502,6 +538,8 @@ def seed(cur):
     _seed_forms(cur, brands, creators, ago)
     _seed_conversations(cur, seq_b, seq_c, ago)
     _seed_unipile(cur, ago)
+    cur.execute("UPDATE brands SET search_id = %s WHERE source = 'linkedin' AND search_id IS NULL "
+                "AND created_at > NOW() - interval '15 days'", [searches[7]])      # trouvées par la recherche LinkedIn
     _seed_logs(cur, brands, creators, seq_b, ago)
     import demo_mailbox; demo_mailbox.seed(cur, now)      # boîte mail : deux boîtes, une trentaine d'emails
     import demo_history                      # un an d'historique pour les vues par mois et par année
@@ -551,6 +589,11 @@ def _seed_tiktok(cur, creators, search_id, ago):
             hashtags=[f"#{dom}", "#pourtoi", "#tiktokfrance"], source_tag=f"#{dom}", source_keyword=dom,
             search_id=search_id, last_scraped_at=ago(1), created_at=ago(i % 6, i))))
     # Message TikTok envoyé à la main depuis l'appli, puis noté dans le CRM (bouton « Message TikTok envoyé »)
+    for j, d in ((3, 4), (6, 7)):                 # deux autres créateurs TikTok contactés (l'un a répondu dans l'appli)
+        cur.execute("INSERT INTO messages (type, direction, status, creator_id, body, sent_at, created_at) "
+                    "VALUES ('tiktok_dm', 'outbound', 'sent', %s, %s, %s, %s)",
+                    [ids[j], "Salut ! J'adore tes vidéos. On lance des collaborations rémunérées avec des marques françaises "
+                             "via Fitted, ça te dit que je t'en dise plus ?", ago(d, 2), ago(d, 2)])
     cur.execute("INSERT INTO messages (type, direction, status, creator_id, body, sent_at, created_at) "
                 "VALUES ('tiktok_dm', 'outbound', 'sent', %s, %s, %s, %s)",
                 [ids[11], "Salut Clara ! J'adore tes vidéos cosy. On lance des collaborations rémunérées avec des marques "
@@ -645,6 +688,10 @@ def _seed_fiches(cur, brands, creators, ago):
                 "VALUES (%s, 'whatsapp', 'outbound', 'sent', %s, %s, %s)",
                 [p["id"], f"Bonjour, j'ai vu que {p['nom']} prépare une nouvelle collection. Puis-je vous envoyer trois profils ?",
                  ago(1, 3), ago(1, 3)])
+    # … et sa réponse sur WhatsApp, à traiter dans Messages
+    cur.execute("INSERT INTO messages (brand_id, type, direction, status, body, sentiment, sent_at, created_at) "
+                "VALUES (%s, 'whatsapp', 'inbound', 'received', %s, 'positive', %s, %s)",
+                [p["id"], "Bonjour ! Oui volontiers, envoyez-moi les profils ici, je regarde ce soir.", ago(0, 5), ago(0, 5)])
 
 
 # ── Contrats fictifs ──────────────────────────────────────────────────────────
@@ -1170,6 +1217,7 @@ def _seed_logs(cur, brands, creators, seq_b, ago):
 
 def _seed_unipile(cur, ago):
     from routers.unipile import DEMO_ACCOUNTS
+    now_plus = lambda d: datetime.now(timezone.utc) + timedelta(days=d, hours=3)
     for a in DEMO_ACCOUNTS:
         cur.execute("INSERT INTO unipile_accounts (account_id, provider, name, username, own_id, status, premium, connected_at) "
                     "VALUES (%s, %s, %s, %s, %s, 'OK', %s, %s) ON CONFLICT DO NOTHING",
@@ -1251,3 +1299,38 @@ def _seed_unipile(cur, ago):
         cur.execute("INSERT INTO activities (brand_id, type, body, created_at) VALUES (%s, 'sequence', %s, %s)",
                     [b, "Invitation LinkedIn envoyée à Romane Fictif : l'étape LinkedIn suivante attend son acceptation",
                      ago(2, 2)])
+    # 3. D'autres décideurs trouvés par la recherche LinkedIn, à chaque étape de la séquence
+    for n, (nom, prenom, status, stage, days) in enumerate([
+            ("Studio Garance", "Margaux", "contacted", "invited", 1), ("Maison Ébène", "Clémence", "contacted", "invited", 3),
+            ("Atelier Nacre", "Juliette", "contacted", "accepted", 6), ("Comptoir Sienne", "Anaïs", "contacted", "accepted", 8),
+            ("Lin & Laine", "Pauline", "replied", "neutral", 9), ("Maison Corail", "Élodie", "lost", "negative", 11),
+            ("Studio Ocre", "Bastien", "qualified", None, 2), ("Atelier Velours", "Mathilde", "qualified", None, 4)]):
+        b = brand(nom, prenom, status)
+        if not b:
+            continue
+        cur.execute("UPDATE brands SET created_at = %s, effectif = %s WHERE id = %s",
+                    [ago(days + 2), ["1 à 10 salariés", "11 à 50 salariés", "51 à 200 salariés"][n % 3], b])
+        if not stage:
+            continue
+        chat = f"demo-chat-{n + 2}"
+        invite = f"Bonjour {prenom}, je travaille avec des marques mode françaises et leurs créatrices. Ravie d'échanger avec vous ici."
+        msg(b, "outbound", days, 2, invite, step=1, variant="invitation", chat=chat)
+        accepted = stage != "invited"
+        cur.execute("INSERT INTO linkedin_invites (account_id, brand_id, provider_id, public_identifier, note, status, "
+                    "invited_at, accepted_at) VALUES ('demo-linkedin', %s, %s, %s, %s, %s, %s, %s)",
+                    [b, f"ACoDEMO{n}{_slug(nom)[:5]}", f"{_slug(prenom)}-{_slug(nom)}-demo", invite,
+                     "accepted" if accepted else "pending", ago(days, 2), ago(days - 1, 1) if accepted else None])
+        if accepted:
+            msg(b, "outbound", days - 2, 3, f"Merci pour la mise en relation, {prenom}. Fitted sélectionne des "
+                f"micro-influenceuses vérifiées pour les marques comme {nom}. Voulez-vous que je vous envoie trois profils ?",
+                step=2, chat=chat)
+        if stage in ("neutral", "negative"):
+            text = ("Bonjour, pourquoi pas. Comment fixez-vous vos tarifs ?" if stage == "neutral"
+                    else "Merci, mais nous travaillons déjà avec une agence.")
+            msg(b, "inbound", days - 4, 1, text, sentiment=stage, chat=chat)
+            cur.execute("UPDATE messages SET handled_at = %s WHERE brand_id = %s AND direction = 'inbound'", [ago(days - 4), b])
+        cur.execute("INSERT INTO prospect_sequences (sequence_id, brand_id, current_step, status, next_send_at, last_error) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                    [seq, b, 2 if accepted else 1, "active" if stage in ("invited", "accepted") else "replied" if stage == "neutral" else "stopped",
+                     now_plus(1 if stage == "accepted" else 0) if stage in ("invited", "accepted") else None,
+                     "En attente de l'acceptation de l'invitation LinkedIn" if stage == "invited" else None])

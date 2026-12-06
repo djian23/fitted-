@@ -27,7 +27,7 @@ export const CONTEXT_LABELS = {
   http: null,
 }
 const KIND = { brand: 'Marque', creator: 'Créateur' }
-const CHANNEL = { linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', whatsapp: 'WhatsApp', email: 'Email' }
+const CHANNEL = { linkedin: 'LinkedIn', instagram_dm: 'DM Instagram', tiktok_dm: 'DM TikTok', whatsapp: 'WhatsApp', email: 'Email' }
 
 export function contextValue(k, v) {
   if (v === true) return 'Oui'

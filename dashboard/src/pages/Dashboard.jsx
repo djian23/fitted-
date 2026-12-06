@@ -262,14 +262,6 @@ function Emails({ stats, period, mailConnected }) {
              sub={`${fmtPct(e.bounce_rate)} des emails envoyés · adresse invalide`} />
       </div>
 
-      {(stats.whatsapp_sent > 0 || stats.dms_sent > 0) && (
-        <p className="text-xs text-tx3">
-          Hors email sur la période : {[stats.dms_sent - (stats.tiktok_sent || 0) > 0 && plural(stats.dms_sent - (stats.tiktok_sent || 0), 'DM Instagram', 'DM Instagram'),
-            stats.tiktok_sent > 0 && `${plural(stats.tiktok_sent, 'DM TikTok', 'DM TikTok')} envoyé${stats.tiktok_sent > 1 ? 's' : ''} à la main`,
-            stats.whatsapp_sent > 0 && `${plural(stats.whatsapp_sent, 'message WhatsApp', 'messages WhatsApp')} envoyé${stats.whatsapp_sent > 1 ? 's' : ''} à la main`].filter(Boolean).join(' · ')}.
-        </p>
-      )}
-
       <ReplyBar email={e} />
 
       <div>
@@ -496,7 +488,7 @@ function Domains({ rows }) {
 
 function Sequences({ rows }) {
   if (!rows.length) {
-    return <Empty>Aucune séquence n’a envoyé d’email sur cette période. <Link to="/sequences" className="link">Ouvre les séquences</Link> pour en lancer une.</Empty>
+    return <Empty>Aucune séquence n’a envoyé de message sur cette période. <Link to="/sequences" className="link">Ouvre les séquences</Link> pour en lancer une.</Empty>
   }
   const cols = [['Envoyés', s => <Num n={s.sent} />], ['Réponse', s => <Num n={fmtPct(s.reply_rate)} />],
                 ['Positifs', s => <Num n={s.positive} tone="green" />], ['Négatifs', s => <Num n={s.negative} tone="red" />]]
@@ -512,7 +504,7 @@ function Sequences({ rows }) {
             <div className="min-w-0">
               <Link to="/sequences" className="link text-sm font-semibold block leading-snug py-1 sm:py-0">{s.nom}</Link>
               <p className="text-xs text-tx3">
-                {s.target_type === 'creator' ? 'Créateurs' : 'Marques'} · {plural(s.contacted, 'contacté', 'contactés')}{s.active ? '' : ' · en pause'}
+                {CHANNELS.find(c => c.key === s.canal)?.label || 'Email'} · {s.target_type === 'creator' ? 'Créateurs' : 'Marques'} · {plural(s.contacted, 'contacté', 'contactés')}{s.active ? '' : ' · en pause'}
               </p>
             </div>
             {/* Mobile : les quatre chiffres sous le nom, chacun avec son libellé */}
@@ -528,6 +520,60 @@ function Sequences({ rows }) {
         ))}
       </ul>
       <p className="text-xs text-tx3 mt-3">Taux de réponse : prospects ayant répondu sur prospects contactés par la séquence.</p>
+    </div>
+  )
+}
+
+/* ───────── Par canal ───────── */
+
+// Canaux de prospection, dans l'ordre d'affichage. « manual » : envoyés à la main depuis l'appli, puis notés ici.
+const CHANNELS = [
+  { key: 'email', label: 'Email', color: C.blue, unit: ['email', 'emails'] },
+  { key: 'linkedin', label: 'LinkedIn', color: C.cyan, unit: ['message', 'messages'] },
+  { key: 'instagram_dm', label: 'Instagram', color: C.blueL, unit: ['DM', 'DM'] },
+  { key: 'tiktok_dm', label: 'TikTok', color: C.pink, unit: ['DM', 'DM'], manual: true },
+  { key: 'whatsapp', label: 'WhatsApp', color: C.green, unit: ['message', 'messages'], manual: true },
+]
+
+function Channels({ rows }) {
+  const by = Object.fromEntries((rows || []).map(r => [r.channel, r]))
+  const list = CHANNELS.map(c => ({ ...c, ...(by[c.key] || { sent: 0, contacted: 0, replied: 0, positive: 0, reply_rate: 0 }) }))
+  const max = Math.max(1, ...list.map(c => c.sent))
+  if (!list.some(c => c.sent || c.replied)) {
+    return <Empty>Aucun message envoyé sur cette période, tous canaux confondus. <Link to="/sequences" className="link">Lance une séquence</Link> pour contacter tes prospects.</Empty>
+  }
+  const cols = [['Envoyés', c => <Num n={c.sent} />], ['Contactés', c => <Num n={c.contacted} />],
+                ['Réponse', c => <Num n={fmtPct(c.reply_rate)} />], ['Positifs', c => <Num n={c.positive} tone="green" />]]
+  const grid = 'sm:grid sm:grid-cols-[minmax(0,1fr)_64px_72px_64px_60px] sm:gap-x-2 sm:items-center'
+  return (
+    <div>
+      <div className={`hidden ${grid} pb-2 border-b border-white/8`}>
+        <Head left>Canal</Head>{cols.map(([l]) => <Head key={l}>{l}</Head>)}
+      </div>
+      <ul className="divide-y divide-white/5 -mt-2.5 sm:mt-0">
+        {list.map(c => (
+          <li key={c.key} className={`${grid} py-2.5`}>
+            <div className="min-w-0">
+              <p className="flex items-center gap-2 text-sm font-semibold text-white">
+                <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ background: c.color }} aria-hidden="true" />{c.label}
+                {c.manual && <span className="text-[11px] font-normal text-tx3">à la main</span>}
+              </p>
+              <span className="block h-1.5 rounded-full bg-white/5 mt-1.5 overflow-hidden sm:mr-4" aria-hidden="true">
+                <span className="block h-full rounded-full" style={{ width: `${(c.sent / max) * 100}%`, background: c.color }} />
+              </span>
+            </div>
+            <dl className="grid grid-cols-4 gap-2 mt-2 sm:contents">
+              {cols.map(([l, render]) => (
+                <div key={l} className="flex flex-col sm:contents">
+                  <dt className="text-[11px] text-tx3 sm:hidden">{l}</dt>
+                  <dd className="flex sm:justify-end">{render(c)}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-tx3 mt-3">Taux de réponse : prospects ayant répondu sur ce canal, sur prospects contactés par ce canal. TikTok et WhatsApp : messages envoyés depuis l’appli, puis notés dans le CRM.</p>
     </div>
   )
 }
@@ -579,6 +625,10 @@ export default function Dashboard() {
         <Block source={stats} what="les retours sur les emails" skeleton="h-96">
           {s => <Emails stats={s} period={period} mailConnected={mail?.connected} />}
         </Block>
+      </Section>
+
+      <Section title="Par canal" right={<PeriodChip>{chip}</PeriodChip>}>
+        <Block source={stats} what="les canaux" skeleton="h-72">{s => <Channels rows={s.channels} />}</Block>
       </Section>
 
       {stats.data

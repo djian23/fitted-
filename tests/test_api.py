@@ -133,6 +133,13 @@ def test_stats_returns(c):
     assert s["by_sequence"][0]["nom"] == "S" and s["by_sequence"][0]["positive"] == 1 and len(s["activity"]) == 14 and s["activity"][-1]["sent"] == 4
     assert {d["domaine"]: (d["brands"], d["creators"]) for d in s["by_domain"]} == {"mode": (3, 2), "beaute": (1, 0), "food": (0, 1)}
     assert s["brands"]["total"] == 4 and s["brands"]["won"] == 1 and s["creators"]["won"] == 1
+    # par canal : LinkedIn compté à part de l'email, et dans le bilan de la séquence (tous canaux)
+    execute("INSERT INTO messages (type, direction, status, brand_id, sequence_id, body, sent_at) VALUES ('linkedin','outbound','sent',%s,%s,'x',NOW())", [ids["Bloom"], seq])
+    execute("INSERT INTO messages (type, direction, status, brand_id, body, sentiment) VALUES ('linkedin','inbound','received',%s,'ok','positive')", [ids["Bloom"]])
+    s = c.get("/api/stats?days=30").json(); ch = {x["channel"]: x for x in s["channels"]}
+    assert list(ch) == ["email", "linkedin", "instagram_dm", "tiktok_dm", "whatsapp"] and ch["email"]["sent"] == 4
+    assert (ch["linkedin"]["sent"], ch["linkedin"]["replied"], ch["linkedin"]["reply_rate"]) == (1, 1, 100.0) and ch["whatsapp"]["sent"] == 0
+    assert s["by_sequence"][0]["sent"] == 5 and s["email"]["sent"] == 4
     # correction manuelle du classement → le statut suit
     assert c.patch(f"/api/messages/{m['id']}", json={"sentiment": "negative"}).status_code == 200
     assert fetchone("SELECT status FROM brands WHERE id=%s", [lune])["status"] == "lost"

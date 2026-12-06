@@ -180,7 +180,7 @@ export const SOURCES = [
 ]
 export const SOURCE_LABELS = {
   instagram: 'Instagram', google_maps: 'Google Maps', meta_ads: 'Meta Ads', registre: 'Registre', linkedin: 'LinkedIn',
-  manuel: 'Manuel', instagram_createurs: 'Instagram', tiktok: 'TikTok', tiktok_createurs: 'TikTok',
+  manuel: 'Manuel', formulaire: 'Formulaire', instagram_createurs: 'Instagram', tiktok: 'TikTok', tiktok_createurs: 'TikTok',
 }
 
 // Tailles de créateurs (le site Fitted cible 5 000 – 100 000 abonnés)

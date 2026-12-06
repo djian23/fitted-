@@ -2,7 +2,7 @@
 import { dayLabel, stepDays } from '../../lib/templates'
 
 export const TARGET_LABEL  = { brand: 'Marques', creator: 'Créateurs' }
-export const CHANNEL_LABEL = { email: 'Email', instagram_dm: 'DM Instagram', linkedin: 'LinkedIn' }
+export const CHANNEL_LABEL = { email: 'Email', instagram_dm: 'DM Instagram', linkedin: 'LinkedIn', whatsapp: 'WhatsApp', tiktok_dm: 'DM TikTok' }
 
 const PATHS = {
   mail:    <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,

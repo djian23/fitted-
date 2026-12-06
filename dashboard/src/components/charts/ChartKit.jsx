@@ -2,7 +2,7 @@
 
 export const C = {
   blue: '#2E44FF', blueL: '#8D99FF', green: '#10B981', red: '#EF4444', amber: '#F59E0B',
-  gray: '#A3A7B4', violet: '#A78BFA', pink: '#F472B6', other: '#6B7080',
+  gray: '#A3A7B4', violet: '#A78BFA', pink: '#F472B6', cyan: '#38BDF8', teal: '#2DD4BF', other: '#6B7080',
   grid: 'rgba(255,255,255,0.06)', axis: 'rgba(255,255,255,0.12)', tick: '#8A8FA1',
 }
 
@@ -11,9 +11,11 @@ export const TOOL_COLORS = {
   instagram_createurs: C.blue,
   tiktok_createurs: C.pink,
   instagram: C.blueL,
+  linkedin: C.cyan,
   google_maps: C.green,
   meta_ads: C.violet,
   registre: C.amber,
+  formulaire: C.teal,
   manuel: C.gray,
 }
 export const TOOL_ORDER = Object.keys(TOOL_COLORS)
